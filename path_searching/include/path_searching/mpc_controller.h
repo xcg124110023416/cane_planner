@@ -40,6 +40,11 @@ public:
         double w_steer = 0.5;
         double w_goal = 10.0;
         double w_dapi = 0.0;    // steering rate penalty: |api[n] - api[n-1]|
+        bool margin_cost_enable = false;
+        double d_corridor_comfort = .25;
+        double d_pedestrian_comfort = .35;
+        double w_corridor_margin = 6.;
+        double w_pedestrian_margin = 10.;
 
         // Local arrival suppresses distance cost; it never truncates safety checks.
         double goal_arrival_threshold = 0.3;
@@ -82,6 +87,7 @@ public:
         bool weighted_checked = false;
         bool weighted_fallback = false;
         double executed_total_cost = std::numeric_limits<double>::infinity();
+        double min_sat_gap = std::numeric_limits<double>::infinity();
     };
 
     using ControlSequence = std::vector<double>;
@@ -181,10 +187,16 @@ private:
     Rollout rolloutSequence(const LFPC& base, const ControlSequence& controls,
                             const Eigen::Vector3d& goal, const Eigen::Vector2d* final_goal,
                             double final_radius, std::vector<Footstep>* footsteps = nullptr);
+    struct MarginCost {
+        double sum = 0.;
+        size_t samples = 0;
+        size_t segment_hint = 0;
+    };
     bool advance(LFPC& state, double action, std::vector<Eigen::Vector3d>& path,
                  double& elapsed, std::vector<double>* times = nullptr, std::vector<double>* yaws = nullptr,
-                 std::vector<Footstep>* footsteps = nullptr);
+                 std::vector<Footstep>* footsteps = nullptr, MarginCost* margin = nullptr);
     bool spatialFree(const Eigen::Vector2d& com);
+    double corridorClearance(const Eigen::Vector2d& com, double cap, size_t& hint) const;
     HumanCaneFootprint::Polygon relativeFootprint(double yaw) const;
     HumanCaneFootprint::Polygon footprint_local_;
     bool timedFree(const Eigen::Vector2d& com, double future_time, double age,double yaw = 0.);

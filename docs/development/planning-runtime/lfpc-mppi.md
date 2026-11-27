@@ -19,6 +19,22 @@ radius can terminate a rollout; the manager supplies that goal separately.
 Retain the exact LFPC discretization and model state copying. Do not restore
 old local-goal early termination, velocity optimization or planner-4 risk costs.
 
+## Optional margin scoring
+
+When `mpc/margin_cost_enable` is true, add a mean of squared comfort-margin
+deficits over advancing COM samples. Corridor margin is the maximum of the
+individual certified regions' minimum face slacks. Pedestrian margin is the
+smallest maximum separating-axis gap across the time-aligned predicted hulls,
+using the same age and yaw as the hard SAT check. Early exits at the comfort
+threshold preserve the penalty. Boundary turn samples and support placements
+still use their existing hard checks. The score is disabled by default.
+
+Enabled `/mpc/optimization_evidence` appends
+`[min_sat_gap_m,sat_gap_observation_age_s]` after both iteration cost arrays.
+The gap is from the selected replay at the planning epoch, including checked
+root poses. `-1` marks unavailable data. Measure physical clearance separately
+from executed poses and reference geometry.
+
 ## Sampling and update
 
 Launch defaults: N=10, K=256, iterations=2, temperature=.4, sigma_api=.35 rad,

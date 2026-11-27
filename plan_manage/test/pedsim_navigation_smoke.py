@@ -30,6 +30,7 @@ parser.add_argument('--clock-jumps', action='store_true')
 parser.add_argument('--pedestrian-mode', choices=['interactive', 'independent'], default='interactive')
 parser.add_argument('--human-response', action='store_true')
 parser.add_argument('--reaction-delay', type=float, default=.3)
+parser.add_argument('--margin-cost', action='store_true')
 parser.add_argument('--goal-offset-y', type=float, default=0., help='Offset the preset robot goal to exercise steering')
 args = parser.parse_args()
 scenario = args.scenario
@@ -39,6 +40,7 @@ evidence_tag = 'repeat-goals' if repeat_goals else ('stage4-edited' if edit_scen
 if args.pedestrian_mode == 'independent': evidence_tag += '-independent'
 if args.clock_jumps: evidence_tag += '-clock-jumps'
 if args.human_response: evidence_tag += '-response-'+str(args.reaction_delay)
+if args.margin_cost: evidence_tag += '-margin'
 if args.goal_offset_y: evidence_tag += '-goal-y'+str(args.goal_offset_y)
 package=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(package/'scripts'))
@@ -75,6 +77,7 @@ round_command = ['bash', str(package/'scripts/start_pedsim_navigation.sh'),
                             'start', '--world', 'blank', '--scenario', scenario, '--fresh-scene', '--no-rviz',
                             '--pedestrian-mode', args.pedestrian_mode, '--port', str(port)]
 if args.human_response: round_command += ['--human-response', '--reaction-delay', str(args.reaction_delay)]
+if args.margin_cost: round_command += ['--margin-cost']
 process = subprocess.Popen(round_command,
                            stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=round_env)
 try:
@@ -100,12 +103,14 @@ try:
     rospy.init_node('cane_stage3_check', anonymous=True, disable_signals=True)
     odoms = []; agents = []; observations = []; statuses = []; paths = []; clouds = []; force_frames = []; timed_frames=[]; execution=[]; transactions=[]; guards=[]; arrivals=[]
     response_diagnostics=[];response_visuals=[]
+    optimization_evidence=[]
     subscribers = [
         rospy.Subscriber('/rosout_agg', Log, lambda m: arrivals.append(m.msg) if '[MPC] Reached final goal' in m.msg else None, queue_size=20),
         rospy.Subscriber('/mpc/human_response_diagnostics',Float64MultiArray,lambda m:response_diagnostics.append(list(m.data)),queue_size=100),
         rospy.Subscriber('/mpc/human_response',MarkerArray,response_visuals.append,queue_size=100),
         rospy.Subscriber('/mpc/timed_collision',MarkerArray,timed_frames.append,queue_size=100),
         rospy.Subscriber('/mpc/execution_diagnostics',Float64MultiArray,lambda m: execution.append(list(m.data)),queue_size=100),
+        rospy.Subscriber('/mpc/optimization_evidence', Float64MultiArray, optimization_evidence.append, queue_size=100),
         rospy.Subscriber('/mpc/transaction_diagnostics',Float64MultiArray,lambda m: transactions.append(list(m.data)),queue_size=100),
         rospy.Subscriber('/mpc/convex_corridor', MarkerArray, force_frames.append, queue_size=30),
         rospy.Subscriber('/sim_odom', Odometry, odoms.append, queue_size=100),
@@ -267,8 +272,16 @@ try:
                 m.pose.pose.position.y-start.pose.pose.position.y) for m in pending_motion)>.01, 'plant waited in place for a cue'
     else:
         assert not response_diagnostics, 'disabled response modified the ideal baseline'
+    margin_enabled = rospy.get_param('/kin_replan_node/mpc/margin_cost_enable')
+    assert margin_enabled == args.margin_cost
+    margins = [msg.data[-2] for msg in optimization_evidence
+               if msg.layout.dim and 'tail[min_sat_gap_m,sat_gap_observation_age_s]' in msg.layout.dim[0].label
+               and msg.data[-2] > 0.]
+    if args.margin_cost:
+        assert margins, 'margin scoring reported no selected SAT margins'
     report = dict(pedestrian_mode=args.pedestrian_mode,edited_scene=edit_scene,repeat_goals=repeat_goals,completed_goals=len(arrivals),expected_people=expected_people,observed_max_speeds=observed_max_speeds,all_hull_frames=all_hull_frames,all_timed_frames=all_timed_frames,execution_seconds=profile([v[7] for v in execution]),transaction_seconds=profile([v[18] for v in transactions if len(v)>18]),mppi_seconds=profile([v[16] for v in transactions if len(v)>16 and math.isfinite(v[16])]),force_frames_checked=checked, marker_namespaces=sorted(namespaces),scenario=scenario, port=port, log=str(logpath), reached=reached,
-                  human_response=response_report,
+                  human_response=response_report, margin_cost_enabled=margin_enabled,
+                  min_sampled_sat_gap=min(margins, default=None),
                   elapsed=round(time.monotonic()-began, 3), robot_final=[p.x, p.y] if p else None,
                   agent_frames=len(agents), observation_frames=len(observations), statuses=statuses,
                   path_max_points=max(paths, default=0), cloud_counts=sorted(set(clouds)),

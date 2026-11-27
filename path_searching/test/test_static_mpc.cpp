@@ -74,6 +74,14 @@ public:
         c.cfg_.goal_arrival_threshold=.2;seed(c,0);
     }
     static void timedEnable(MpcController& c,bool value) {c.cfg_.timed_collision_enable=value;}
+    static void marginCost(MpcController& c, bool enable, double corridor_weight=6., double pedestrian_weight=10.) {
+        c.cfg_.margin_cost_enable=enable;
+        c.cfg_.w_corridor_margin=corridor_weight;
+        c.cfg_.w_pedestrian_margin=pedestrian_weight;
+    }
+    static double corridorClearance(const MpcController& c, const Eigen::Vector2d& p, double cap, size_t& hint) {
+        return c.corridorClearance(p,cap,hint);
+    }
     static void footprint(MpcController& c,bool value) {c.cfg_.footprint.enabled=value;}
     static void angleLimit(MpcController& c,double limit) {c.cfg_.max_api=limit;}
     static void nominalWidth(MpcController& c,double width) {c.cfg_.nominal_aw=width;}
@@ -564,6 +572,61 @@ static TimedPedestrianCollision::Obstacle movingBox(const Eigen::Vector2d& p,con
     return {{{p.x()-r,p.y()-r},{p.x()+r,p.y()-r},{p.x()+r,p.y()+r},{p.x()-r,p.y()+r}},v};
 }
 
+TEST(MarginMpcRuntime, OverlapSlackRemainsConservativeAtSeam) {
+    MpcController controller;
+    controller.setConvexCorridor({box(-1., .1), box(-.1, 1.)});
+    size_t hint=0;
+    EXPECT_DOUBLE_EQ(.10, StaticMpcTestAccess::corridorClearance(controller, {0.,0.}, .25, hint));
+    EXPECT_NEAR(.11, StaticMpcTestAccess::corridorClearance(controller, {.01,0.}, .25, hint), 1e-12);
+    EXPECT_EQ(1u, hint);
+    EXPECT_GE(StaticMpcTestAccess::corridorClearance(controller, {.5,0.}, .25, hint), .25);
+}
+
+TEST(MarginMpcRuntime, EachMarginMovesSelectedTrajectoryAwayFromTheNearSide) {
+    const auto model = StaticMpcTestAccess::model();
+    const Eigen::Vector3d goal(2., 0., 0.);
+    for (bool use_pedestrian_margin : {false, true}) {
+        MpcController baseline, scored;
+        for (auto* controller : {&baseline, &scored}) {
+            StaticMpcTestAccess::configure(*controller);
+            controller->setConvexCorridor({box(-1., 1., -1., .15)});
+            ASSERT_TRUE(controller->setTimedPedestrians({movingBox({.08,.39}, {0.,-.02})}, .1));
+        }
+        StaticMpcTestAccess::marginCost(scored, true, use_pedestrian_margin ? 0. : 6.,
+                                       use_pedestrian_margin ? 10. : 0.);
+        baseline.plan(model, goal);
+        const auto command = scored.plan(model, goal);
+        ASSERT_TRUE(baseline.lastPlanValid());
+        ASSERT_TRUE(scored.lastPlanValid());
+        ASSERT_FALSE(scored.getBestPath().empty());
+        EXPECT_LT(scored.getBestPath().back().y(), baseline.getBestPath().back().y()-1e-4);
+        EXPECT_EQ(baseline.optimizationEvidence().valid, scored.optimizationEvidence().valid);
+        EXPECT_TRUE(std::isfinite(scored.getDebugMetrics().min_sat_gap));
+        expectExecutedPath(scored, model, command);
+    }
+}
+
+TEST(MarginMpcRuntime, NarrowCorridorStaysFeasibleAndInvalidWeightsAreGated) {
+    const auto model = StaticMpcTestAccess::model();
+    MpcController controller;
+    StaticMpcTestAccess::configure(controller);
+    StaticMpcTestAccess::angleLimit(controller, 0.);
+    controller.setConvexCorridor({box(-1., 1., -.15, .15)});
+    const Eigen::Vector3d goal(2., 0., 0.);
+    StaticMpcTestAccess::marginCost(controller, false, NAN);
+    const auto baseline = controller.plan(model, goal);
+    ASSERT_TRUE(controller.lastPlanValid());
+    const auto baseline_cost = controller.getDebugMetrics().executed_total_cost;
+    StaticMpcTestAccess::marginCost(controller, true);
+    EXPECT_EQ(baseline, controller.plan(model, goal));
+    ASSERT_TRUE(controller.lastPlanValid());
+    EXPECT_NEAR(baseline_cost + 6.*.10*.10, controller.getDebugMetrics().executed_total_cost, 1e-12);
+    EXPECT_FALSE(std::isfinite(controller.getDebugMetrics().min_sat_gap));
+    StaticMpcTestAccess::marginCost(controller, true, NAN);
+    controller.plan(model, goal);
+    EXPECT_FALSE(controller.lastPlanValid());
+}
+
 TEST(TimedMpcRuntime, ActualSampleTimesAcrossStepsAndCopies) {
     auto model=StaticMpcTestAccess::model();
     model->SetCtrlParams(Eigen::Vector3d(.25,0,0));model->updateOneStep();
@@ -596,6 +659,10 @@ TEST(TimedMpcRuntime, CrossingBeyondFirstStepRejectsFullContinuation) {
     EXPECT_GT(c.getDebugMetrics().dynamic_reject_count,0);
     EXPECT_GT(c.getDebugMetrics().timed_collision_checks,0);
     EXPECT_TRUE(c.getBestPath().empty());EXPECT_TRUE(c.getBestTimes().empty());
+    StaticMpcTestAccess::marginCost(c,true);
+    c.plan(m,Eigen::Vector3d(5,0,0));EXPECT_FALSE(c.lastPlanValid());
+    ASSERT_TRUE(c.collisionWitness().valid);EXPECT_GT(c.collisionWitness().future_time,first_duration);
+    StaticMpcTestAccess::marginCost(c,false);
     // Fresh empty data clears prediction; static baseline command is unchanged.
     ASSERT_TRUE(c.setTimedPedestrians({},0.));
     EXPECT_EQ(command,c.plan(m,Eigen::Vector3d(5,0,0)));EXPECT_TRUE(c.lastPlanValid());
@@ -656,6 +723,39 @@ TEST(TimedMpcRuntime, DISABLED_BenchmarkSameMppiWork) {
     for(int mode=0;mode<2;++mode) {
         auto& t=timings[mode];std::sort(t.begin(),t.end());
         std::cout << "TIMED_BENCH mode="<<mode<<" median_ms="<<t[t.size()/2]<<" p95_ms="<<t[95]<<std::endl;
+    }
+}
+
+TEST(MarginMpcRuntime, DISABLED_BenchmarkSameBudget) {
+    const auto model = StaticMpcTestAccess::model();
+    MpcController controller;
+    StaticMpcTestAccess::coldStartBudget(controller);
+    StaticMpcTestAccess::nominalWidth(controller, .1);
+    StaticMpcTestAccess::footprint(controller, true);
+    controller.setConvexCorridor({box(-3., 2.4, -1., .85), box(2., 9., -1., .85)});
+    const std::vector<TimedPedestrianCollision::Obstacle> people{
+        movingBox({2., .64}, {0., 0.}), movingBox({3.2, -.65}, {.05, 0.}),
+        movingBox({1.8, 2.}, {0., -.1}), movingBox({4.8, 1.5}, {-.1, 0.}),
+        movingBox({-.8, -2.}, {0., .1})};
+    for (size_t count : {0u, 1u, 5u}) {
+        std::array<std::vector<double>,2> timings;
+        ASSERT_TRUE(controller.setTimedPedestrians({people.begin(), people.begin()+count}, .1));
+        for (int repeat=0; repeat<105; ++repeat) {
+            for (int mode=0; mode<2; ++mode) {
+                StaticMpcTestAccess::marginCost(controller, mode==1);
+                controller.resetWarmStart();
+                StaticMpcTestAccess::seed(controller, 0);
+                controller.plan(model, {5.,0.,0.});
+                ASSERT_TRUE(controller.lastPlanValid());
+                if (repeat>=5) timings[mode].push_back(controller.lastPlanTimeMs());
+            }
+        }
+        for (size_t mode=0; mode<timings.size(); ++mode) {
+            auto& times = timings[mode];
+            std::sort(times.begin(),times.end());
+            std::cout<<"MARGIN_BENCH people="<<count<<" enabled="<<mode
+                     <<" median_ms="<<times[50]<<" p95_ms="<<times[94]<<'\n';
+        }
     }
 }
 

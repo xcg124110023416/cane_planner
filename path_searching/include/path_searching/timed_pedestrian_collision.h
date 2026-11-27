@@ -2,6 +2,7 @@
 #define CANE_TIMED_PEDESTRIAN_COLLISION_H
 
 #include <Eigen/Core>
+#include <limits>
 #include <vector>
 
 namespace cane_planner {
@@ -18,6 +19,10 @@ public:
     // Seconds since the source observation, INCLUDING its age at execution.
     // Touching counts as collision; invalid input fails closed.
     bool intersects(const Eigen::Vector2d& com, double observation_dt, double yaw = 0.) const;
+    // Positive SAT gap for separated hulls, -1 for contact or invalid input.
+    // If the exact gap reaches cap, the returned gap may be truncated above cap.
+    double signedMargin(const Eigen::Vector2d& com, double observation_dt, double yaw = 0.,
+                        double cap = std::numeric_limits<double>::infinity()) const;
     bool valid() const { return valid_; }
     bool empty() const { return obstacles_.empty(); }
     const std::vector<Obstacle>& obstacles() const { return obstacles_; }

@@ -391,6 +391,17 @@ bool ConvexCorridor::contains(const Segment&s,const V&p,double tol) {
     for(auto&h:s.halfspaces)if(slack(h,p)<-tol)return false;
     return true;
 }
+double ConvexCorridor::clearance(const Segment& s, const V& p) {
+    const double infinity = std::numeric_limits<double>::infinity();
+    if (!s.static_feasible || s.halfspaces.size() < 3 || !p.allFinite()) return -infinity;
+    double minimum = infinity;
+    for (const auto& h : s.halfspaces) {
+        const double gap = slack(h, p);
+        if (!std::isfinite(gap)) return -infinity;
+        minimum = std::min(minimum, gap);
+    }
+    return minimum;
+}
 std::vector<Eigen::Vector2d> ConvexCorridor::referencePath(const Poly& route,size_t index,const V& root,double length) {
     if(index>=route.size() || route.size()-index<2 || !root.allFinite() || !std::isfinite(length) || length<0.)return {};
     Poly result{root};double remaining=length>0.?length:std::numeric_limits<double>::infinity();

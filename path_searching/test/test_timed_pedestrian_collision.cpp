@@ -26,6 +26,30 @@ TEST(TimedPedestrianCollision, ContactContainmentAndSeparation) {
     EXPECT_FALSE(c.intersects(Eigen::Vector2d(.35001,0),0.));
     EXPECT_TRUE(c.intersects(Eigen::Vector2d(.34,0),100.)); // stationary
 }
+TEST(TimedPedestrianCollision, MarginPreservesContactToleranceAndEmptyObservation) {
+    Checker checker;
+    ASSERT_TRUE(checker.bind({{square(0., 0.), Eigen::Vector2d::Zero()}}, .25));
+    for (double x : {0., .35, .35 + .5e-9, .35 + 2e-9, .45, .85}) {
+        const Eigen::Vector2d point(x, 0.);
+        EXPECT_EQ(checker.intersects(point, 0.), checker.signedMargin(point, 0.) <= 0.);
+    }
+    EXPECT_NEAR(.10, checker.signedMargin({.45,0.}, 0.), 1e-12);
+    EXPECT_DOUBLE_EQ(-1., checker.signedMargin({.45,0.}, -1.));
+    EXPECT_DOUBLE_EQ(-1., checker.signedMargin({NAN,0.}, 0.));
+    checker.clear();
+    EXPECT_EQ(std::numeric_limits<double>::infinity(), checker.signedMargin({0.,0.}, 0.));
+}
+
+TEST(TimedPedestrianCollision, MarginCapPreservesPenaltyAndChecksEveryPedestrian) {
+    Checker checker;
+    ASSERT_TRUE(checker.bind({{square(-5., 0.), Eigen::Vector2d::Zero()},
+                              {square(0., 1.), Eigen::Vector2d(0., -1.)}}, .25));
+    const Eigen::Vector2d com = Eigen::Vector2d::Zero();
+    EXPECT_GE(checker.signedMargin(com, 0., 0., .35), .35);
+    EXPECT_NEAR(.15, checker.signedMargin(com, .5, 0., .35), 1e-12);
+    EXPECT_DOUBLE_EQ(checker.signedMargin(com, .5), checker.signedMargin(com, .5, 0., .35));
+    EXPECT_DOUBLE_EQ(-1., checker.signedMargin(com, 1., 0., .35));
+}
 TEST(TimedPedestrianCollision, RotatedSeparationAndClockwiseHull) {
     Checker c;
     Checker::Polygon diamond={{0,1},{1,0},{0,-1},{-1,0}};
