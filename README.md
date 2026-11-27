@@ -47,6 +47,12 @@ flowchart LR
 
 加权更新可行时，从初始可行提议和各轮可行加权结果中选择代价最低者，避免相对已验证的热启动解退化。局部目标到达只影响距离代价，仍检查完整预测期；只有安全进入实际最终目标范围才允许提前结束。有限采样 MPPI 提供连续优化过程，**不保证严格局部最优或找到所有可行解**。
 
+### 可选的安全裕度打分
+
+Planner 3 默认关闭安全裕度打分。轻量仿真可追加 `mpc_margin_cost_enable:=true`，pedsim 启动器可追加 `--margin-cost`。启用后，MPPI 会给贴近走廊边界或时间同步预测行人的可行轨迹加代价。走廊包含检查、预测碰撞硬拒绝和执行前复检继续生效。
+
+轻量仿真的软阈值用 `mpc_d_corridor_comfort` 和 `mpc_d_pedestrian_comfort` 调整，默认分别为 `0.25 m` 和 `0.35 m`。权重 `mpc_w_corridor_margin` 和 `mpc_w_pedestrian_margin` 默认分别为 `6.0` 和 `10.0`。pedsim 对应 `--corridor-comfort`、`--pedestrian-comfort`、`--corridor-margin-weight` 和 `--pedestrian-margin-weight`。这些阈值用于评分，实验中的物理间距按实际执行位姿和参考几何计算。
+
 ### 可选的转向反应延迟实验
 
 planner 3 的轻量仿真默认仍使用理想执行。追加 `human_response_enable:=true human_reaction_delay:=0.3` 可只启用**转向引导反应延迟**，例如：

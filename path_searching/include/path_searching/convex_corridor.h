@@ -79,6 +79,8 @@ public:
     static const char* failureStageName(FailureStage);
     static std::string diagnosticsText(const Result&);
     static bool contains(const Segment&, const Eigen::Vector2d&, double tol = 1e-6);
+    // Minimum signed slack to the unit-normal faces of one certified segment.
+    static double clearance(const Segment&, const Eigen::Vector2d&);
     // One common region must contain the entire relative polygon (conservative at joins).
     static bool containsFootprint(const Segment&, const Eigen::Vector2d&,
                                   const std::vector<Eigen::Vector2d>& relative, double tol = 1e-6);

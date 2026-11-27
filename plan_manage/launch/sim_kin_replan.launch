@@ -31,6 +31,11 @@
     <arg name="mpc_cpa_weight" default="0.6"/>
     <arg name="mpc_risk_sigma_y" default="0.4"/>
     <arg name="mpc_num_samples" default="$(eval 256 if arg('planner') == 3 else 200)"/>
+    <arg name="mpc_margin_cost_enable" default="false"/>
+    <arg name="mpc_d_corridor_comfort" default="0.25"/>
+    <arg name="mpc_d_pedestrian_comfort" default="0.35"/>
+    <arg name="mpc_w_corridor_margin" default="6.0"/>
+    <arg name="mpc_w_pedestrian_margin" default="10.0"/>
     <arg name="global_wp_arrival_radius" default="0.25"/>
     <!-- Optional full-PCD global map for A*. Keep local SDF for MPC. -->
     <arg name="mpc_enable_dynamic_hard_reject" default="false"/>
@@ -120,6 +125,11 @@
         <arg name="mpc_cpa_weight" value="$(arg mpc_cpa_weight)"/>
         <arg name="mpc_risk_sigma_y" value="$(arg mpc_risk_sigma_y)"/>
         <arg name="mpc_num_samples" value="$(arg mpc_num_samples)"/>
+        <arg name="mpc_margin_cost_enable" value="$(arg mpc_margin_cost_enable)"/>
+        <arg name="mpc_d_corridor_comfort" value="$(arg mpc_d_corridor_comfort)"/>
+        <arg name="mpc_d_pedestrian_comfort" value="$(arg mpc_d_pedestrian_comfort)"/>
+        <arg name="mpc_w_corridor_margin" value="$(arg mpc_w_corridor_margin)"/>
+        <arg name="mpc_w_pedestrian_margin" value="$(arg mpc_w_pedestrian_margin)"/>
         <arg name="mpc_enable_stop_enforce" value="$(arg mpc_enable_stop_enforce)"/>
         <arg name="mpc_enable_stop_advice" value="$(arg mpc_enable_stop_advice)"/>
         <arg name="mpc_enable_dynamic_hard_reject" value="$(arg mpc_enable_dynamic_hard_reject)"/>

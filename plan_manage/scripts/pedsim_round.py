@@ -182,6 +182,11 @@ def main():
     parser.add_argument('--no-rviz', action='store_true', help='Headless navigation; no goals are sent automatically')
     parser.add_argument('--human-response', action='store_true', help='Enable delayed human steering response (ideal execution by default)')
     parser.add_argument('--reaction-delay', type=float, help='Steering cue delay in seconds, with --human-response (default: 0.3)')
+    parser.add_argument('--margin-cost', action='store_true', help='Enable Planner 3 safety-margin scoring')
+    parser.add_argument('--corridor-comfort', type=float, default=.25, help='Corridor comfort margin in meters')
+    parser.add_argument('--pedestrian-comfort', type=float, default=.35, help='Pedestrian comfort margin in meters')
+    parser.add_argument('--corridor-margin-weight', type=float, default=6.)
+    parser.add_argument('--pedestrian-margin-weight', type=float, default=10.)
     parser.add_argument('--fresh-scene', action='store_true', help='Use the YAML preset without reading or writing remembered edits')
     parser.add_argument('--editor-state-file', help='Explicit scene memory file (blank arena only)')
     parser.add_argument('--port', type=int, default=11551)
@@ -192,6 +197,15 @@ def main():
     if args.reaction_delay is None: args.reaction_delay = .3
     if not math.isfinite(args.reaction_delay) or args.reaction_delay < 0:
         parser.error('reaction-delay must be finite and nonnegative')
+    margin_config = dict(d_corridor_comfort=args.corridor_comfort,
+                         d_pedestrian_comfort=args.pedestrian_comfort,
+                         w_corridor_margin=args.corridor_margin_weight,
+                         w_pedestrian_margin=args.pedestrian_margin_weight)
+    for key, value in margin_config.items():
+        if not math.isfinite(value) or value < 0:
+            parser.error(key+' must be finite and nonnegative')
+    margin_config['margin_cost_enable'] = args.margin_cost
+    margin_launch_args = ['mpc_'+key+':='+str(value).lower() for key, value in margin_config.items()]
     if not 1024 <= args.port <= 65535:
         parser.error('port must be 1024..65535')
     if not args.label or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for c in args.label):
@@ -244,6 +258,7 @@ def main():
             map_pcd = map_package/'resource/office2_modify.pcd'
             subprocess.run(['/usr/bin/python3', str(package/'scripts/export_pedsim_office.py'), str(map_pcd), str(directory/'world.xml'),'--scenario',args.scenario], check=True)
         print('Round geometry: %s' % directory, flush=True)
+        print('Planner 3 margin configuration: '+json.dumps(margin_config, sort_keys=True), flush=True)
         print('Pedestrian mode: %s (%s)' % (args.pedestrian_mode,
               'people ignore the robot; walls/peers remain active' if args.pedestrian_mode == 'independent'
               else 'people react to the robot only within heading +/-110 deg'), flush=True)
@@ -259,7 +274,7 @@ def main():
                      'visualize:='+str(not args.no_rviz).lower(),
                      'human_response_enable:='+str(args.human_response).lower(),
                      'human_reaction_delay:='+str(args.reaction_delay),
-                     'pedestrian_speeds:='+json.dumps(speeds)],
+                     'pedestrian_speeds:='+json.dumps(speeds)]+margin_launch_args,
                      clock_command=['/usr/bin/python3',str(package/'scripts/pedsim_monotonic_clock.py')])
 
 

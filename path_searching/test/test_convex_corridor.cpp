@@ -7,6 +7,16 @@ using Path=std::vector<V>;
 static C::Grid grid(double offset=0.) { C::Grid g;g.origin=V::Constant(offset);g.width=48;g.height=24;g.resolution=.25;g.blocked.assign(48*24,0);return g; }
 static C::Result run(const Path&p,const C::Grid&g,C::Config cfg=C::Config()) { C c;c.setConfig(cfg);return c.buildStatic(p,g); }
 static void good(const C::Result&r) {ASSERT_TRUE(r.feasible)<<C::failureReasonName(r.failure_reason)<<" s="<<r.failure_s;ASSERT_FALSE(r.segments.empty());for(auto&s:r.segments){EXPECT_GE(s.vertices.size(),3u);EXPECT_GT(C::polygonArea(s.vertices),0.);} }
+TEST(Firi, SignedClearanceOfOneCertifiedRegion) {
+    C::Segment square;
+    square.halfspaces = {{V(1,0),1.}, {V(-1,0),1.}, {V(0,1),1.}, {V(0,-1),1.}};
+    EXPECT_DOUBLE_EQ(1., C::clearance(square, V::Zero()));
+    EXPECT_DOUBLE_EQ(0., C::clearance(square, V(1., .5)));
+    EXPECT_DOUBLE_EQ(-.25, C::clearance(square, V(1.25, 0.)));
+    EXPECT_EQ(-std::numeric_limits<double>::infinity(), C::clearance(square, V(NAN, 0.)));
+    square.static_feasible = false;
+    EXPECT_EQ(-std::numeric_limits<double>::infinity(), C::clearance(square, V::Zero()));
+}
 TEST(Firi, DenseStraight) {Path dense;for(int i=0;i<=500;++i)dense.push_back(V(1+i*.02,3));C::Config c;c.max_regions=600;auto a=run({V(1,3),V(11,3)},grid()),b=run(dense,grid(),c);good(a);good(b);EXPECT_LE(a.segments.size(),4u);EXPECT_LE(b.segments.size(),4u);std::cout<<"straight raw=10/500 final="<<a.segments.size()<<"/"<<b.segments.size()<<" seconds="<<a.elapsed_seconds<<"/"<<b.elapsed_seconds<<'\n';}
 TEST(Firi, Corners) {for(auto&p:std::vector<Path>{{V(1,1),V(1,5),V(11,5)},{V(1,1),V(5,5),V(10,1)},{V(1,1),V(4,1),V(4,5),V(8,5),V(8,1),V(11,1)}}){auto r=run(p,grid());good(r);EXPECT_GT(r.min_overlap_area,0.);EXPECT_GE(r.min_overlap_depth,1e-6);}}
 TEST(Firi, WholeCellDetour) {auto g=grid();for(int y=6;y<17;++y)for(int x=20;x<24;++x)g.blocked[y*48+x]=1;auto r=run({V(1,2),V(4,2),V(4,5),V(8,5),V(11,2)},g);good(r);for(auto&s:r.segments){for(int y=6;y<17;++y)for(int x=20;x<24;++x){bool sep=false;for(auto&h:s.halfspaces){double gap=1e9;for(auto&p:Path{V(x*.25,y*.25),V((x+1)*.25,y*.25),V((x+1)*.25,(y+1)*.25),V(x*.25,(y+1)*.25)})gap=std::min(gap,h.normal.dot(p)-h.offset);sep|=gap>=.002-1e-7;}EXPECT_TRUE(sep);}}std::cout<<"detour seconds="<<r.elapsed_seconds<<" regions="<<r.segments.size()<<std::endl;}

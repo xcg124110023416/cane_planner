@@ -8,6 +8,7 @@
 namespace cane_planner {
 namespace {
 constexpr double pi = 3.14159265358979323846;
+constexpr double contact_tolerance = 1e-9;
 bool convex(const TimedPedestrianCollision::Polygon& p) {
     if (p.size() < 3 || p.size() > 32) return false;
     double orientation = 0.;
@@ -75,10 +76,33 @@ bool TimedPedestrianCollision::intersects(const Eigen::Vector2d& com, double dt,
         for (const auto& a : axes) {
             const double projection = a.normal.dot(com)-a.speed*dt;
             if (!std::isfinite(projection)) return true;
-            if (projection < a.lo-1e-9 || projection > a.hi+1e-9) { overlap=false; break; }
+            if (projection < a.lo-contact_tolerance || projection > a.hi+contact_tolerance) { overlap=false; break; }
         }
         if (overlap) return true;
     }
     return false;
+}
+
+double TimedPedestrianCollision::signedMargin(const Eigen::Vector2d& com, double dt,
+                                             double yaw, double cap) const {
+    if (!valid_ || !com.allFinite() || !std::isfinite(dt) || dt < 0. ||
+        !std::isfinite(yaw) || !(cap >= 0.)) return -1.;
+    if (yaw != cached_yaw_) prepareAxes(yaw);
+    double minimum = std::numeric_limits<double>::infinity();
+    for (const auto& axes : axes_) {
+        double maximum = -std::numeric_limits<double>::infinity();
+        bool separated = false;
+        for (const auto& axis : axes) {
+            const double projection = axis.normal.dot(com) - axis.speed * dt;
+            if (!std::isfinite(projection)) return -1.;
+            maximum = std::max(maximum, std::max(axis.lo - projection, projection - axis.hi));
+            separated = separated || projection < axis.lo - contact_tolerance ||
+                        projection > axis.hi + contact_tolerance;
+            if (separated && maximum >= cap) break;
+        }
+        if (!separated) return -1.;
+        minimum = std::min(minimum, maximum);
+    }
+    return minimum;
 }
 }
