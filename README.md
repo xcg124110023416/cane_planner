@@ -53,6 +53,10 @@ Planner 3 默认关闭安全裕度打分。轻量仿真可追加 `mpc_margin_cos
 
 轻量仿真的软阈值用 `mpc_d_corridor_comfort` 和 `mpc_d_pedestrian_comfort` 调整，默认分别为 `0.25 m` 和 `0.35 m`。权重 `mpc_w_corridor_margin` 和 `mpc_w_pedestrian_margin` 默认分别为 `6.0` 和 `10.0`。pedsim 对应 `--corridor-comfort`、`--pedestrian-comfort`、`--corridor-margin-weight` 和 `--pedestrian-margin-weight`。这些阈值用于评分，实验中的物理间距按实际执行位姿和参考几何计算。
 
+### 可选的单周期绕行分组
+
+轻量仿真追加 `mpc_passing_mode_enable:=true`，或在 pedsim 启动器追加 `--passing-mode`。Planner 3 在每次规划中选一名最接近初始预测轨迹的行人。若左右两种绕法各有至少 3 条可行样本，MPPI 先选一组，再在组内加权。其他情况沿用对全部可行样本的加权。该功能默认关闭，可与安全裕度打分独立启用。
+
 ### 可选的转向反应延迟实验
 
 planner 3 的轻量仿真默认仍使用理想执行。追加 `human_response_enable:=true human_reaction_delay:=0.3` 可只启用**转向引导反应延迟**，例如：

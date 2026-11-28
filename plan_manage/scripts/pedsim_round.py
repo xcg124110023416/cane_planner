@@ -187,6 +187,10 @@ def main():
     parser.add_argument('--pedestrian-comfort', type=float, default=.35, help='Pedestrian comfort margin in meters')
     parser.add_argument('--corridor-margin-weight', type=float, default=6.)
     parser.add_argument('--pedestrian-margin-weight', type=float, default=10.)
+    parser.add_argument('--passing-mode', action='store_true', help='Group samples when each passing direction has at least three feasible samples')
+    parser.add_argument('--passing-interact-dist', type=float, default=2.8, help='Passing interaction radius in meters')
+    parser.add_argument('--passing-min-winding', type=float, default=.30, help='Minimum relative view rotation in radians')
+    parser.add_argument('--passing-min-distance-change', type=float, default=.10, help='Minimum approach and departure distance in meters')
     parser.add_argument('--fresh-scene', action='store_true', help='Use the YAML preset without reading or writing remembered edits')
     parser.add_argument('--editor-state-file', help='Explicit scene memory file (blank arena only)')
     parser.add_argument('--port', type=int, default=11551)
@@ -206,6 +210,14 @@ def main():
             parser.error(key+' must be finite and nonnegative')
     margin_config['margin_cost_enable'] = args.margin_cost
     margin_launch_args = ['mpc_'+key+':='+str(value).lower() for key, value in margin_config.items()]
+    passing_config = dict(passing_interact_dist=args.passing_interact_dist,
+                          passing_min_winding=args.passing_min_winding,
+                          passing_min_distance_change=args.passing_min_distance_change)
+    for key, value in passing_config.items():
+        if not math.isfinite(value) or value <= 0:
+            parser.error(key+' must be finite and positive')
+    passing_config['passing_mode_enable'] = args.passing_mode
+    passing_launch_args = ['mpc_'+key+':='+str(value).lower() for key, value in passing_config.items()]
     if not 1024 <= args.port <= 65535:
         parser.error('port must be 1024..65535')
     if not args.label or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for c in args.label):
@@ -259,6 +271,7 @@ def main():
             subprocess.run(['/usr/bin/python3', str(package/'scripts/export_pedsim_office.py'), str(map_pcd), str(directory/'world.xml'),'--scenario',args.scenario], check=True)
         print('Round geometry: %s' % directory, flush=True)
         print('Planner 3 margin configuration: '+json.dumps(margin_config, sort_keys=True), flush=True)
+        print('Planner 3 passing configuration: '+json.dumps(passing_config, sort_keys=True), flush=True)
         print('Pedestrian mode: %s (%s)' % (args.pedestrian_mode,
               'people ignore the robot; walls/peers remain active' if args.pedestrian_mode == 'independent'
               else 'people react to the robot only within heading +/-110 deg'), flush=True)
@@ -274,7 +287,7 @@ def main():
                      'visualize:='+str(not args.no_rviz).lower(),
                      'human_response_enable:='+str(args.human_response).lower(),
                      'human_reaction_delay:='+str(args.reaction_delay),
-                     'pedestrian_speeds:='+json.dumps(speeds)]+margin_launch_args,
+                     'pedestrian_speeds:='+json.dumps(speeds)]+margin_launch_args+passing_launch_args,
                      clock_command=['/usr/bin/python3',str(package/'scripts/pedsim_monotonic_clock.py')])
 
 

@@ -31,6 +31,7 @@ parser.add_argument('--pedestrian-mode', choices=['interactive', 'independent'],
 parser.add_argument('--human-response', action='store_true')
 parser.add_argument('--reaction-delay', type=float, default=.3)
 parser.add_argument('--margin-cost', action='store_true')
+parser.add_argument('--passing-mode', action='store_true')
 parser.add_argument('--goal-offset-y', type=float, default=0., help='Offset the preset robot goal to exercise steering')
 args = parser.parse_args()
 scenario = args.scenario
@@ -41,6 +42,7 @@ if args.pedestrian_mode == 'independent': evidence_tag += '-independent'
 if args.clock_jumps: evidence_tag += '-clock-jumps'
 if args.human_response: evidence_tag += '-response-'+str(args.reaction_delay)
 if args.margin_cost: evidence_tag += '-margin'
+if args.passing_mode: evidence_tag += '-passing'
 if args.goal_offset_y: evidence_tag += '-goal-y'+str(args.goal_offset_y)
 package=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(package/'scripts'))
@@ -78,6 +80,7 @@ round_command = ['bash', str(package/'scripts/start_pedsim_navigation.sh'),
                             '--pedestrian-mode', args.pedestrian_mode, '--port', str(port)]
 if args.human_response: round_command += ['--human-response', '--reaction-delay', str(args.reaction_delay)]
 if args.margin_cost: round_command += ['--margin-cost']
+if args.passing_mode: round_command += ['--passing-mode']
 process = subprocess.Popen(round_command,
                            stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=round_env)
 try:
@@ -274,14 +277,44 @@ try:
         assert not response_diagnostics, 'disabled response modified the ideal baseline'
     margin_enabled = rospy.get_param('/kin_replan_node/mpc/margin_cost_enable')
     assert margin_enabled == args.margin_cost
-    margins = [msg.data[-2] for msg in optimization_evidence
-               if msg.layout.dim and 'tail[min_sat_gap_m,sat_gap_observation_age_s]' in msg.layout.dim[0].label
-               and msg.data[-2] > 0.]
+    passing_enabled = rospy.get_param('/kin_replan_node/mpc/passing_mode_enable')
+    assert passing_enabled == args.passing_mode
+    margins, passing_iterations = [], []
+    weighted_checks = weighted_rejects = 0
+    for msg in optimization_evidence:
+        assert msg.layout.dim and len(msg.data) >= 14
+        iterations = int(msg.data[3])
+        weighted_checks += int(msg.data[6])
+        weighted_rejects += int(msg.data[7])
+        offset = 14 + 2*iterations
+        label = msg.layout.dim[0].label
+        if 'tail[min_sat_gap_m,sat_gap_observation_age_s]' in label:
+            if msg.data[offset] > 0.:
+                margins.append(msg.data[offset])
+            offset += 2
+        if 'passing[output_mode,' in label:
+            assert len(msg.data) == offset+1+5*iterations
+            for i in range(iterations):
+                start_index = offset+1+5*i
+                positive, negative, selected_mode, weighted, ess = msg.data[start_index:start_index+5]
+                assert (selected_mode != 0) == (min(positive, negative) >= 3)
+                assert 0 <= ess <= weighted + 1e-8
+                passing_iterations.append((selected_mode, weighted, ess, positive, negative))
     if args.margin_cost:
         assert margins, 'margin scoring reported no selected SAT margins'
+    if args.passing_mode:
+        assert passing_iterations, 'passing-mode diagnostics were not published'
+    grouped_iterations = [row for row in passing_iterations if row[0] != 0]
     report = dict(pedestrian_mode=args.pedestrian_mode,edited_scene=edit_scene,repeat_goals=repeat_goals,completed_goals=len(arrivals),expected_people=expected_people,observed_max_speeds=observed_max_speeds,all_hull_frames=all_hull_frames,all_timed_frames=all_timed_frames,execution_seconds=profile([v[7] for v in execution]),transaction_seconds=profile([v[18] for v in transactions if len(v)>18]),mppi_seconds=profile([v[16] for v in transactions if len(v)>16 and math.isfinite(v[16])]),force_frames_checked=checked, marker_namespaces=sorted(namespaces),scenario=scenario, port=port, log=str(logpath), reached=reached,
                   human_response=response_report, margin_cost_enabled=margin_enabled,
                   min_sampled_sat_gap=min(margins, default=None),
+                  passing_mode_enabled=passing_enabled, passing_iterations=len(passing_iterations),
+                  grouped_iterations=len(grouped_iterations),
+                  sparse_bilateral_iterations=sum(0 < min(row[3], row[4]) < 3 for row in passing_iterations),
+                  single_nonzero_iterations=sum(row[1] == 1 for row in passing_iterations),
+                  grouped_weighted_samples=[int(row[1]) for row in grouped_iterations],
+                  grouped_effective_samples=[round(row[2], 3) for row in grouped_iterations],
+                  weighted_checks=weighted_checks, weighted_rejects=weighted_rejects,
                   elapsed=round(time.monotonic()-began, 3), robot_final=[p.x, p.y] if p else None,
                   agent_frames=len(agents), observation_frames=len(observations), statuses=statuses,
                   path_max_points=max(paths, default=0), cloud_counts=sorted(set(clouds)),
