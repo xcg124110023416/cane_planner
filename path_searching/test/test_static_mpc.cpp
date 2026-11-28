@@ -476,6 +476,8 @@ TEST(StaticMpcRuntime, WarmStartShiftsAndRetainsCurrentCycleCandidate)
 TEST(StaticMpcRuntime, ReferenceSeedEnablesColdTurnWithoutBypassingChecksOrChangingModel)
 {
     MpcController c;StaticMpcTestAccess::coldStartBudget(c);StaticMpcTestAccess::sampling(c,1,2);
+    // This corridor admits the reference-only turn for the zero-lateral-bias gait.
+    StaticMpcTestAccess::nominalWidth(c, 0.0);
     c.setCollision(StaticMpcTestAccess::wideMap());c.setConvexCorridor({box(-.9,.9,-.5,6.)});
     auto model=StaticMpcTestAccess::model();const auto state=model->getState();
     const auto position=model->getCOMPos(),velocity=model->getNextIterState();
