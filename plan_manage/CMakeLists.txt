@@ -31,7 +31,8 @@ find_package(catkin REQUIRED COMPONENTS
 find_package(Qt5 REQUIRED COMPONENTS Widgets)
 find_library(RVIZ_DEFAULT_PLUGIN_LIBRARY rviz_default_plugin HINTS ${rviz_LIBRARY_DIRS})
 catkin_python_setup()
-add_message_files(FILES PedestrianState.msg SocialPedestrian.msg SocialSceneState.msg)
+add_message_files(FILES PedestrianState.msg SocialPedestrian.msg SocialSceneState.msg
+  MppiReplayInput.msg MppiReplayRegion.msg MppiReplayPedestrian.msg)
 add_service_files(FILES ControlPedestrian.srv ControlSocialScene.srv)
 generate_messages(DEPENDENCIES std_msgs geometry_msgs)
 
@@ -72,7 +73,7 @@ add_executable(kin_replan_node
 
 # 依赖确保（消息生成顺序）
 add_dependencies(kin_replan_node 
-  ${catkin_EXPORTED_TARGETS} 
+  ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS}
 )
 
 # 目标链接库
@@ -97,6 +98,9 @@ target_link_libraries(pedestrian_panel ${catkin_LIBRARIES} ${RVIZ_DEFAULT_PLUGIN
   Qt5::Widgets -Wl,--no-undefined)
 
 if(CATKIN_ENABLE_TESTING)
+  add_executable(mppi_snapshot_replay EXCLUDE_FROM_ALL test/mppi_snapshot_replay.cpp)
+  add_dependencies(mppi_snapshot_replay ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
+  target_link_libraries(mppi_snapshot_replay ${catkin_LIBRARIES})
   catkin_add_gtest(test_steering_response test/test_steering_response.cpp)
   catkin_add_nosetests(test/test_pedestrian_motion.py)
   catkin_add_nosetests(test/test_pedsim_blank.py)
@@ -122,7 +126,7 @@ if(CATKIN_ENABLE_TESTING)
   )
   if(TARGET test_sim_odom_stop)
     target_compile_definitions(test_sim_odom_stop PRIVATE CANE_MANAGER_INTERLEAVING_TEST)
-    add_dependencies(test_sim_odom_stop ${catkin_EXPORTED_TARGETS})
+    add_dependencies(test_sim_odom_stop ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
     target_link_libraries(test_sim_odom_stop
       ${catkin_LIBRARIES}
       ${PCL_LIBRARIES}

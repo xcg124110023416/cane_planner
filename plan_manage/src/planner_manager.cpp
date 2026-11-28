@@ -1,4 +1,5 @@
 #include <plan_manager.h>
+#include <mppi_replay_capture.h>
 #include <geometry_msgs/Twist.h>
 #include <std_msgs/Bool.h>
 #include <std_msgs/Float64.h>
@@ -340,6 +341,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         }
         human_response_diag_pub_=nh.advertise<std_msgs::Float64MultiArray>("/mpc/human_response_diagnostics",20);
         human_response_vis_pub_=nh.advertise<visualization_msgs::MarkerArray>("/mpc/human_response",1);
+        mppi_replay_pub_=nh.advertise<plan_manage::MppiReplayInput>("/mpc/replay_input", 4);
         execution_diag_pub_=nh.advertise<std_msgs::Float64MultiArray>("/mpc/execution_diagnostics",20);
         if(timed_sim_execution_)execution_timer_=nh.createTimer(ros::Duration(.02), &PlannerManager::executionCallback,this);
         exec_timer_ =
@@ -3165,11 +3167,20 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                 planning_goal=Eigen::Vector3d(target.back().x(),target.back().y(),0.);
                 mpc_controller_->resetWarmStart();
             }
-            if(convex_corridor_result.feasible)
-                mpc_controller_->seedReference(*lfpc_model_,ConvexCorridor::referencePath(
-                    pending_route.empty()?global_waypoints_:pending_route,
-                    pending_route.empty()?global_wp_idx_:0,current_com.head<2>(),corridor_planning_length_));
+            std::vector<Eigen::Vector2d> seed_reference;
+            if(convex_corridor_result.feasible) {
+                seed_reference=ConvexCorridor::referencePath(pending_route.empty()?global_waypoints_:pending_route,
+                    pending_route.empty()?global_wp_idx_:0,current_com.head<2>(),corridor_planning_length_);
+                mpc_controller_->seedReference(*lfpc_model_,seed_reference);
+            }
+            std::unique_ptr<plan_manage::MppiReplayInput> snapshot;
+            if (mppi_replay_pub_ && mppi_replay_pub_.getNumSubscribers() && convex_corridor_result.feasible) {
+                snapshot = std::make_unique<plan_manage::MppiReplayInput>();
+                MppiReplayAccess::captureSampler(*mpc_controller_, *snapshot);
+            }
             control=mpc_controller_->plan(lfpc_model_,planning_goal,&end_pt_,global_wp_arrival_radius_);
+            if (snapshot) publishReplayInput(mppi_replay_pub_, *snapshot, *lfpc_model_, *mpc_controller_,
+                prediction_epoch, planning_goal, end_pt_, global_wp_arrival_radius_, seed_reference, convex_corridor_result.segments);
             total_mppi_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-mppi_started).count();
             if(pending_route.empty() || (convex_corridor_result.feasible && mpc_controller_->lastPlanValid()) ||
                convex_corridor_result.failure_reason==ConvexCorridor::FailureReason::DYNAMIC_DATA_INVALID)break;

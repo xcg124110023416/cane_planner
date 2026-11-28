@@ -170,6 +170,7 @@ public:
 
 private:
     friend class StaticMpcTestAccess;
+    friend class MppiReplayAccess;
     Config cfg_;
     CollisionDetection::Ptr collision_;
     bool has_convex_corridor_ = false;
