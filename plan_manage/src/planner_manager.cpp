@@ -3150,7 +3150,8 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             std::vector<TimedPedestrianCollision::Obstacle> timed_obstacles;
             if(pedestrians_enabled_ && convex_corridor_result.feasible)
                 for(size_t i=0;i<pedestrian_geometry_.size();++i)
-                    timed_obstacles.push_back({pedestrian_geometry_[i].hull,pedestrian_observations_[i].velocity});
+                    timed_obstacles.push_back({pedestrian_geometry_[i].hull,pedestrian_observations_[i].velocity,
+                                               pedestrian_observations_[i].position});
             if(!mpc_controller_->setTimedPedestrians(timed_obstacles,
                     pedestrians_enabled_?(prediction_epoch-captured_frame.stamp).toSec():0.)) {
                 convex_corridor_result=ConvexCorridor::Result();

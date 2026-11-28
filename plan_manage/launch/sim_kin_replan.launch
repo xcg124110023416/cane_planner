@@ -36,6 +36,10 @@
     <arg name="mpc_d_pedestrian_comfort" default="0.35"/>
     <arg name="mpc_w_corridor_margin" default="6.0"/>
     <arg name="mpc_w_pedestrian_margin" default="10.0"/>
+    <arg name="mpc_passing_mode_enable" default="false"/>
+    <arg name="mpc_passing_interact_dist" default="2.8"/>
+    <arg name="mpc_passing_min_winding" default="0.30"/>
+    <arg name="mpc_passing_min_distance_change" default="0.10"/>
     <arg name="global_wp_arrival_radius" default="0.25"/>
     <!-- Optional full-PCD global map for A*. Keep local SDF for MPC. -->
     <arg name="mpc_enable_dynamic_hard_reject" default="false"/>
@@ -130,6 +134,10 @@
         <arg name="mpc_d_pedestrian_comfort" value="$(arg mpc_d_pedestrian_comfort)"/>
         <arg name="mpc_w_corridor_margin" value="$(arg mpc_w_corridor_margin)"/>
         <arg name="mpc_w_pedestrian_margin" value="$(arg mpc_w_pedestrian_margin)"/>
+        <arg name="mpc_passing_mode_enable" value="$(arg mpc_passing_mode_enable)"/>
+        <arg name="mpc_passing_interact_dist" value="$(arg mpc_passing_interact_dist)"/>
+        <arg name="mpc_passing_min_winding" value="$(arg mpc_passing_min_winding)"/>
+        <arg name="mpc_passing_min_distance_change" value="$(arg mpc_passing_min_distance_change)"/>
         <arg name="mpc_enable_stop_enforce" value="$(arg mpc_enable_stop_enforce)"/>
         <arg name="mpc_enable_stop_advice" value="$(arg mpc_enable_stop_advice)"/>
         <arg name="mpc_enable_dynamic_hard_reject" value="$(arg mpc_enable_dynamic_hard_reject)"/>

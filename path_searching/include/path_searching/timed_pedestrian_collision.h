@@ -11,7 +11,12 @@ namespace cane_planner {
 class TimedPedestrianCollision {
 public:
     using Polygon = std::vector<Eigen::Vector2d>;
-    struct Obstacle { Polygon hull; Eigen::Vector2d velocity = Eigen::Vector2d::Zero(); };
+    struct Obstacle {
+        Polygon hull;
+        Eigen::Vector2d velocity = Eigen::Vector2d::Zero();
+        // Optional observed body center for passing-mode grouping.
+        Eigen::Vector2d center = Eigen::Vector2d::Constant(std::numeric_limits<double>::quiet_NaN());
+    };
 
     bool bind(const std::vector<Obstacle>& obstacles, double robot_radius);
     bool bind(const std::vector<Obstacle>& obstacles, const Polygon& relative_robot);

@@ -45,6 +45,10 @@ void MpcController::setParam(ros::NodeHandle &nh)
     nh.param("mpc/d_pedestrian_comfort", cfg_.d_pedestrian_comfort, .35);
     nh.param("mpc/w_corridor_margin", cfg_.w_corridor_margin, 6.);
     nh.param("mpc/w_pedestrian_margin", cfg_.w_pedestrian_margin, 10.);
+    nh.param("mpc/passing_mode_enable", cfg_.passing_mode_enable, false);
+    nh.param("mpc/passing_interact_dist", cfg_.passing_interact_dist, 2.8);
+    nh.param("mpc/passing_min_winding", cfg_.passing_min_winding, .30);
+    nh.param("mpc/passing_min_distance_change", cfg_.passing_min_distance_change, .10);
 
     nh.param("mpc/nominal_al", cfg_.nominal_al, 0.25);
     nh.param("mpc/nominal_aw", cfg_.nominal_aw, 0.1);
@@ -217,6 +221,14 @@ void MpcController::publishOptimizationEvidence()
         msg.data.push_back(finite(last_debug_metrics_.min_sat_gap));
         msg.data.push_back(std::isfinite(last_debug_metrics_.min_sat_gap) ? timed_observation_age_ : -1.);
         d.label += ";tail[min_sat_gap_m,sat_gap_observation_age_s]";
+    }
+    if (cfg_.passing_mode_enable) {
+        msg.data.push_back(e.output_passing_mode);
+        for (const auto& iteration : e.passing_iterations) {
+            msg.data.insert(msg.data.end(), {double(iteration.positive), double(iteration.negative),
+                double(iteration.selected_mode), double(iteration.weighted_samples), iteration.effective_samples});
+        }
+        d.label += ";passing[output_mode,then per iteration(positive,negative,selected_mode,weighted_samples,ESS)]";
     }
     d.size=d.stride=msg.data.size();msg.layout.dim.push_back(d);
     optimization_pub_.publish(msg);
@@ -422,6 +434,115 @@ MpcController::ControlSequence MpcController::weightedUpdate(
     return mean;
 }
 
+const TimedPedestrianCollision::Obstacle* MpcController::selectFocalPedestrian(
+    const LFPC& base, const ControlSequence& proposal) const
+{
+    const auto& obstacles = timed_collision_.obstacles();
+    if (obstacles.empty()) return nullptr;
+    LFPC state;
+    state.copyState(base);
+    if (state.stepDuration() <= 0.) return nullptr;
+    const TimedPedestrianCollision::Obstacle* focal = nullptr;
+    double nearest = cfg_.passing_interact_dist;
+    const auto consider = [&](const Eigen::Vector2d& point, double time) {
+        for (const auto& obstacle : obstacles) {
+            if (!obstacle.center.allFinite()) continue;
+            const Eigen::Vector2d relative = point - obstacle.center -
+                obstacle.velocity * (timed_observation_age_ + time);
+            const double distance = relative.stableNorm();
+            if (distance < nearest) {
+                nearest = distance;
+                focal = &obstacle;
+            }
+        }
+    };
+    consider(state.getCOMPos().head<2>(), 0.);
+    double elapsed = 0.;
+    for (double action : proposal) {
+        const size_t previous = state.getStepCOMTimes().size();
+        const double phase_start = state.getPhaseTime();
+        // This prediction identifies the interaction even when the seed collides.
+        state.SetCtrlParams({cfg_.nominal_al, cfg_.nominal_aw, action});
+        state.updateOneStep();
+        const auto path = state.getStepCOMPath();
+        const auto& times = state.getStepCOMTimes();
+        if (times.size() <= previous || times.size() != path.size()) return nullptr;
+        for (size_t i = previous; i < path.size(); ++i) {
+            const double time = elapsed + times[i] - phase_start;
+            if (!path[i].allFinite() || !std::isfinite(time) || time <= elapsed) return nullptr;
+            consider(path[i].head<2>(), time);
+        }
+        elapsed += times.back() - phase_start;
+        state.prepareNextStep();
+    }
+    return focal;
+}
+
+int MpcController::passingMode(const Rollout& rollout, const TimedPedestrianCollision::Obstacle& obstacle) const
+{
+    const auto relative = [&](const Eigen::Vector2d& point, double time) -> Eigen::Vector2d {
+        return point - obstacle.center - obstacle.velocity * (timed_observation_age_ + time);
+    };
+    const Eigen::Vector2d root = relative(timed_root_, 0.);
+    const double initial = root.stableNorm();
+    double nearest = initial, last = initial, last_time = 0.;
+    size_t nearest_index = 0, samples = 0;
+    for (size_t i = 0; i < rollout.path.size(); ++i) {
+        if (rollout.times[i] <= last_time) continue; // Skip zero-duration torso turns.
+        last_time = rollout.times[i];
+        last = relative(rollout.path[i].head<2>(), last_time).stableNorm();
+        ++samples;
+        if (last < nearest) {
+            nearest = last;
+            nearest_index = samples;
+        }
+    }
+    if (nearest_index == 0 || nearest_index == samples || nearest >= cfg_.passing_interact_dist ||
+        initial - nearest < cfg_.passing_min_distance_change ||
+        last - nearest < cfg_.passing_min_distance_change) return 0;
+
+    Eigen::Vector2d previous = root;
+    double angle = 0.;
+    last_time = 0.;
+    for (size_t i = 0; i < rollout.path.size(); ++i) {
+        if (rollout.times[i] <= last_time) continue;
+        last_time = rollout.times[i];
+        const Eigen::Vector2d current = relative(rollout.path[i].head<2>(), last_time);
+        angle += std::atan2(previous.x()*current.y()-previous.y()*current.x(), previous.dot(current));
+        previous = current;
+    }
+    if (!std::isfinite(angle) || std::abs(angle) < cfg_.passing_min_winding) return 0;
+    return angle > 0. ? 1 : -1;
+}
+
+MpcController::PassingIteration MpcController::selectPassingGroup(
+    const std::vector<double>& costs, const std::vector<int>& modes) const
+{
+    PassingIteration result;
+    const double infinity = std::numeric_limits<double>::infinity();
+    double minima[2] = {infinity, infinity};
+    for (size_t k = 0; k < modes.size(); ++k) {
+        if (!std::isfinite(costs[k]) || modes[k] == 0) continue;
+        const bool positive = modes[k] > 0;
+        ++(positive ? result.positive : result.negative);
+        minima[positive] = std::min(minima[positive], costs[k]);
+    }
+    // Sparse directional labels at the edge of the horizon can discard a large neutral group.
+    constexpr int min_side_samples = 3;
+    if (std::min(result.positive, result.negative) < min_side_samples) return result;
+    double sums[2] = {};
+    for (size_t k = 0; k < modes.size(); ++k) {
+        if (!std::isfinite(costs[k]) || modes[k] == 0) continue;
+        const bool positive = modes[k] > 0;
+        sums[positive] += std::exp(-(costs[k]-minima[positive])/cfg_.temperature);
+    }
+    // The shared K in both normalized partition sums cancels in this comparison.
+    const double negative_score = minima[0] - cfg_.temperature * std::log(sums[0]);
+    const double positive_score = minima[1] - cfg_.temperature * std::log(sums[1]);
+    result.selected_mode = positive_score < negative_score ? 1 : -1;
+    return result;
+}
+
 MpcController::Rollout MpcController::rolloutSequence(const LFPC& base,
     const ControlSequence& controls,const Eigen::Vector3d& goal,
     const Eigen::Vector2d* final_goal,double final_radius,std::vector<Footstep>* footsteps)
@@ -480,6 +601,11 @@ Eigen::Vector3d MpcController::plan(const LFPC::Ptr& base,const Eigen::Vector3d&
                          cfg_.w_corridor_margin, cfg_.w_pedestrian_margin})
             config = config && std::isfinite(x) && x >= 0.;
     }
+    if (cfg_.passing_mode_enable) {
+        for (double x : {cfg_.passing_interact_dist, cfg_.passing_min_winding,
+                         cfg_.passing_min_distance_change})
+            config = config && std::isfinite(x) && x > 0.;
+    }
     const bool inside=base && std::isfinite(base->getNextIterState()(2)) && spatialFree(base->getCOMPos().head<2>());
     if(!config || !timed_input_valid_ || !goal.allFinite() || !has_convex_corridor_ || !inside) {
         publishSampleTrajectories({},Eigen::VectorXd());return finish();
@@ -489,12 +615,14 @@ Eigen::Vector3d MpcController::plan(const LFPC::Ptr& base,const Eigen::Vector3d&
         publishSampleTrajectories({},Eigen::VectorXd());return finish();
     }
     ControlSequence mean=warm_start_.size()==size_t(N)?warm_start_:ControlSequence(N,0.);
+    const auto* focal = cfg_.passing_mode_enable ? selectFocalPedestrian(*base, mean) : nullptr;
     ControlSequence fallback_controls,optimized_controls;
     Rollout fallback,optimized;
     bool has_weighted=false;
     for(int iteration=0;iteration<I;++iteration) {
         const auto samples=sampleSequences(mean,fallback_controls);
         std::vector<double> costs(K,std::numeric_limits<double>::infinity());
+        std::vector<int> modes(focal ? K : 0, 0);
         std::vector<std::vector<Eigen::Vector3d>> display_paths;
         if(iteration+1==I)display_paths.reserve(K);
         for(int k=0;k<K;++k) {
@@ -502,6 +630,7 @@ Eigen::Vector3d MpcController::plan(const LFPC::Ptr& base,const Eigen::Vector3d&
             ++evidence.evaluated;
             if(rollout.valid) {
                 costs[k]=rollout.cost;++evidence.valid;
+                if (focal) modes[k] = passingMode(rollout, *focal);
                 if(!fallback.valid || rollout.cost<fallback.cost) {fallback=rollout;fallback_controls=samples[k];}
                 // Retain the initial feasible proposal so optimization never
                 // forces a higher-cost command than a validated warm start.
@@ -513,9 +642,21 @@ Eigen::Vector3d MpcController::plan(const LFPC::Ptr& base,const Eigen::Vector3d&
             Eigen::VectorXd c(K);for(int k=0;k<K;++k)c[k]=costs[k];
             publishSampleTrajectories(display_paths,c);
         }
+        PassingIteration passing;
+        if (focal) {
+            passing = selectPassingGroup(costs, modes);
+            if (passing.selected_mode != 0)
+                for (int k = 0; k < K; ++k)
+                    if (modes[k] != passing.selected_mode) costs[k] = std::numeric_limits<double>::infinity();
+        }
         const auto weights=computeWeights(costs);
         double sum=0.,squares=0.;for(double w:weights){sum+=w;squares+=w*w;}
         evidence.effective_samples=squares>0.?1./squares:0.;
+        if (cfg_.passing_mode_enable) {
+            passing.weighted_samples = std::count_if(weights.begin(), weights.end(), [](double w) { return w > 0.; });
+            passing.effective_samples = evidence.effective_samples;
+            evidence.passing_iterations.push_back(passing);
+        }
         double weighted_cost=std::numeric_limits<double>::infinity();
         if(sum>0.) {
             auto proposal=weightedUpdate(samples,weights);
@@ -551,6 +692,7 @@ Eigen::Vector3d MpcController::plan(const LFPC::Ptr& base,const Eigen::Vector3d&
                               replay.terminal==selected.terminal;
         if(evidence.reroll_valid) {
             last_plan_valid_=true;last_debug_metrics_.executed_total_cost=replay.cost;
+            if (focal) evidence.output_passing_mode = passingMode(replay, *focal);
             if (cfg_.margin_cost_enable && !timed_collision_.empty()) {
                 auto& minimum = last_debug_metrics_.min_sat_gap;
                 minimum = timed_collision_.signedMargin(timed_root_, timed_observation_age_,

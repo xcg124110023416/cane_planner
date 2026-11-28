@@ -12,6 +12,10 @@
   <arg name="mpc_d_pedestrian_comfort" default="0.35"/>
   <arg name="mpc_w_corridor_margin" default="6.0"/>
   <arg name="mpc_w_pedestrian_margin" default="10.0"/>
+  <arg name="mpc_passing_mode_enable" default="false"/>
+  <arg name="mpc_passing_interact_dist" default="2.8"/>
+  <arg name="mpc_passing_min_winding" default="0.30"/>
+  <arg name="mpc_passing_min_distance_change" default="0.10"/>
   <arg name="enable_scene_editor" default="false"/>
   <arg name="pedestrians_avoid_robot" default="true"/>
   <arg name="scene_description" default=""/>
@@ -33,6 +37,10 @@
     <arg name="mpc_d_pedestrian_comfort" value="$(arg mpc_d_pedestrian_comfort)"/>
     <arg name="mpc_w_corridor_margin" value="$(arg mpc_w_corridor_margin)"/>
     <arg name="mpc_w_pedestrian_margin" value="$(arg mpc_w_pedestrian_margin)"/>
+    <arg name="mpc_passing_mode_enable" value="$(arg mpc_passing_mode_enable)"/>
+    <arg name="mpc_passing_interact_dist" value="$(arg mpc_passing_interact_dist)"/>
+    <arg name="mpc_passing_min_winding" value="$(arg mpc_passing_min_winding)"/>
+    <arg name="mpc_passing_min_distance_change" value="$(arg mpc_passing_min_distance_change)"/>
     <arg name="rviz_config" value="$(eval find('plan_manage') + ('/config/pedsim.rviz' if arg('enable_scene_editor') else '/config/replan.rviz'))"/>
   </include>
   <include file="$(find plan_manage)/launch/pedsim_single_source.launch">

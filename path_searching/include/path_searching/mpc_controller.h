@@ -45,6 +45,10 @@ public:
         double d_pedestrian_comfort = .35;
         double w_corridor_margin = 6.;
         double w_pedestrian_margin = 10.;
+        bool passing_mode_enable = false;
+        double passing_interact_dist = 2.8;
+        double passing_min_winding = .30;
+        double passing_min_distance_change = .10;
 
         // Local arrival suppresses distance cost; it never truncates safety checks.
         double goal_arrival_threshold = 0.3;
@@ -91,6 +95,10 @@ public:
     };
 
     using ControlSequence = std::vector<double>;
+    struct PassingIteration {
+        int positive = 0, negative = 0, selected_mode = 0, weighted_samples = 0;
+        double effective_samples = 0.;
+    };
     struct OptimizationEvidence {
         int horizon=0, samples_per_iteration=0, iterations=0;
         int evaluated=0, valid=0, weighted_checks=0, weighted_rejects=0, selected_steps=0;
@@ -98,6 +106,8 @@ public:
         double effective_samples=0.;
         std::vector<double> best_verified_costs;
         std::vector<double> weighted_costs;
+        std::vector<PassingIteration> passing_iterations;
+        int output_passing_mode = 0;
     };
     const OptimizationEvidence& optimizationEvidence() const { return optimization_evidence_; }
     const ControlSequence& getBestControls() const { return best_controls_; }
@@ -184,6 +194,11 @@ private:
     std::vector<double> computeWeights(const std::vector<double>& costs) const;
     ControlSequence weightedUpdate(const std::vector<ControlSequence>& samples,
                                    const std::vector<double>& weights) const;
+    const TimedPedestrianCollision::Obstacle* selectFocalPedestrian(
+        const LFPC& base, const ControlSequence& proposal) const;
+    int passingMode(const Rollout&, const TimedPedestrianCollision::Obstacle&) const;
+    PassingIteration selectPassingGroup(const std::vector<double>& costs,
+                                        const std::vector<int>& modes) const;
     Rollout rolloutSequence(const LFPC& base, const ControlSequence& controls,
                             const Eigen::Vector3d& goal, const Eigen::Vector2d* final_goal,
                             double final_radius, std::vector<Footstep>* footsteps = nullptr);

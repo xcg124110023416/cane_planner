@@ -37,6 +37,22 @@ from executed poses and reference geometry.
 
 ## Sampling and update
 
+Optional `mpc/passing_mode_enable` groups samples in a single plan call. The
+controller uses the observed body center with the same time offset as SAT.
+It chooses one interaction from the initial LFPC proposal, classifies valid
+rollouts by relative turn after approach and departure, and compares groups
+only when each direction has at least three feasible samples. All verified samples
+remain eligible for the existing fallback. The optimizer retains its normal
+weighted and final rollout checks and writes no cross-cycle passing state.
+
+With grouping enabled, `/mpc/optimization_evidence` appends the optimizer's
+selected rollout mode after the legacy arrays and the optional two margin
+fields, followed by five values per iteration: positive count, negative count,
+weighted group, count with nonzero weight, and effective sample size. Zero in
+the weighted group means ordinary weighting across all valid samples. A
+manager rejection can still prevent the optimizer's selected rollout from
+being executed.
+
 Launch defaults: N=10, K=256, iterations=2, temperature=.4, sigma_api=.35 rad,
 max_api=pi/6, seed=0. Direct C++ default N remains 6. Supported N=1..32,
 K=1..4096, iterations=1..16; finite positive temperature, finite nonnegative

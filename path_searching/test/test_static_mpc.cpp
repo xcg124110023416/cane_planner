@@ -74,6 +74,22 @@ public:
         c.cfg_.goal_arrival_threshold=.2;seed(c,0);
     }
     static void timedEnable(MpcController& c,bool value) {c.cfg_.timed_collision_enable=value;}
+    static void passingMode(MpcController& c,bool enabled) {c.cfg_.passing_mode_enable=enabled;}
+    static MpcController::PassingIteration passingGroup(const MpcController& c,
+            const std::vector<double>& costs, const std::vector<int>& modes) {
+        return c.selectPassingGroup(costs,modes);
+    }
+    static int classifyPassingPath(MpcController& c, const std::vector<Eigen::Vector2d>& points,
+                                   const TimedPedestrianCollision::Obstacle& obstacle, double age) {
+        MpcController::Rollout rollout;
+        c.timed_root_=points.front();
+        c.timed_observation_age_=age;
+        for (size_t i=1; i<points.size(); ++i) {
+            rollout.path.emplace_back(points[i].x(),points[i].y(),0.);
+            rollout.times.push_back(double(i));
+        }
+        return c.passingMode(rollout,obstacle);
+    }
     static void marginCost(MpcController& c, bool enable, double corridor_weight=6., double pedestrian_weight=10.) {
         c.cfg_.margin_cost_enable=enable;
         c.cfg_.w_corridor_margin=corridor_weight;
@@ -569,7 +585,134 @@ TEST(StaticMpcRuntime, CorridorGridPreservesSelectedModelSemantics)
 
 static TimedPedestrianCollision::Obstacle movingBox(const Eigen::Vector2d& p,const Eigen::Vector2d& v) {
     const double r=.02;
-    return {{{p.x()-r,p.y()-r},{p.x()+r,p.y()-r},{p.x()+r,p.y()+r},{p.x()-r,p.y()+r}},v};
+    return {{{p.x()-r,p.y()-r},{p.x()+r,p.y()-r},{p.x()+r,p.y()+r},{p.x()-r,p.y()+r}},v,p};
+}
+
+TEST(PassingModeRuntime, RequiresApproachAndDepartureUsingTimedBodyCenter) {
+    MpcController controller;
+    const auto stationary = movingBox({0.,0.}, {0.,0.});
+    const auto moving = movingBox({1.,0.}, {1.,0.});
+    EXPECT_EQ(-1, StaticMpcTestAccess::classifyPassingPath(controller,
+        {{-2.,1.},{0.,1.},{2.,1.}},stationary,0.));
+    EXPECT_EQ(1, StaticMpcTestAccess::classifyPassingPath(controller,
+        {{0.,-1.},{3.,-1.},{6.,-1.}},moving,1.));
+    EXPECT_EQ(0, StaticMpcTestAccess::classifyPassingPath(controller,
+        {{0.,1.},{1.,1.},{2.,1.}},stationary,0.));
+    EXPECT_EQ(0, StaticMpcTestAccess::classifyPassingPath(controller,
+        {{-2.,1.},{-1.,1.},{0.,1.}},stationary,0.));
+    EXPECT_EQ(0, StaticMpcTestAccess::classifyPassingPath(controller,
+        {{-.5,2.},{0.,2.},{.5,2.}},stationary,0.));
+    EXPECT_EQ(0, StaticMpcTestAccess::classifyPassingPath(controller,
+        {{-5.,4.},{0.,4.},{5.,4.}},stationary,0.));
+}
+
+TEST(PassingModeRuntime, RequiresBothSidesAndFavorsSupportedLowCostGroup) {
+    MpcController controller;
+    const double infinity = std::numeric_limits<double>::infinity();
+    const auto single = StaticMpcTestAccess::passingGroup(controller,{.3, .1, infinity}, {1,0,-1});
+    EXPECT_EQ(single.positive,1);
+    EXPECT_EQ(single.negative,0);
+    EXPECT_EQ(single.selected_mode,0);
+    // A cheap isolated sample cannot pull the mean away from 197 neutral rollouts.
+    std::vector<int> modes(200, 0);
+    std::vector<double> costs(200, 1.);
+    modes[0] = 1;
+    costs[0] = 0.;
+    modes[1] = modes[2] = -1;
+    EXPECT_EQ(StaticMpcTestAccess::passingGroup(controller,costs,modes).selected_mode,0);
+
+    // Only finite costs count towards the threshold, on either side.
+    modes = {1,1,1,-1,-1,-1,0};
+    for (int missing : {0,3}) {
+        costs.assign(modes.size(), 1.);
+        costs[missing] = infinity;
+        EXPECT_EQ(StaticMpcTestAccess::passingGroup(controller,costs,modes).selected_mode,0);
+    }
+    const auto both = StaticMpcTestAccess::passingGroup(controller,
+        {1.,3.,3.,1.,1.,1.,.1}, modes);
+    EXPECT_EQ(both.positive,3);
+    EXPECT_EQ(both.negative,3);
+    EXPECT_EQ(both.selected_mode,-1);
+}
+
+TEST(PassingModeRuntime, SymmetricHeadOnGroupingAvoidsRejectedAverage) {
+    MpcController baseline, grouped;
+    const auto model=StaticMpcTestAccess::model();
+    for (auto* controller : {&baseline,&grouped}) {
+        StaticMpcTestAccess::configure(*controller);
+        StaticMpcTestAccess::horizon(*controller, 8);
+        StaticMpcTestAccess::sampling(*controller, 256, 1, .35);
+        controller->setConvexCorridor({box(-3.,9.,-6.,6.)});
+        ASSERT_TRUE(controller->setTimedPedestrians({movingBox({1.5,0.}, {-.35,0.})},0.));
+    }
+    StaticMpcTestAccess::passingMode(grouped,true);
+    const Eigen::Vector3d goal(4.,0.,0.);
+    baseline.plan(model,goal);
+    const auto command=grouped.plan(model,goal);
+    ASSERT_TRUE(baseline.lastPlanValid());
+    ASSERT_TRUE(grouped.lastPlanValid());
+    EXPECT_GT(baseline.optimizationEvidence().weighted_rejects,0);
+    const auto& evidence=grouped.optimizationEvidence();
+    EXPECT_EQ(baseline.optimizationEvidence().valid,evidence.valid);
+    ASSERT_EQ(evidence.passing_iterations.size(),1u);
+    const auto& iteration=evidence.passing_iterations.front();
+    EXPECT_GT(iteration.positive,1);
+    EXPECT_GT(iteration.negative,1);
+    EXPECT_GT(iteration.weighted_samples,1);
+    EXPECT_NE(iteration.selected_mode,0);
+    EXPECT_EQ(evidence.weighted_rejects,0);
+    EXPECT_EQ(evidence.output_passing_mode,iteration.selected_mode);
+    EXPECT_GT(std::abs(command.z()),.05);
+    EXPECT_TRUE(grouped.revalidateTimedPath(0.));
+}
+
+TEST(PassingModeRuntime, DistantObservationKeepsOriginalWeightsAndControl) {
+    MpcController baseline, grouped;
+    const auto model=StaticMpcTestAccess::model();
+    for (auto* controller : {&baseline,&grouped}) {
+        StaticMpcTestAccess::configure(*controller);
+        StaticMpcTestAccess::horizon(*controller, 4);
+        controller->setConvexCorridor({box(-3.,9.,-6.,6.)});
+        ASSERT_TRUE(controller->setTimedPedestrians({movingBox({5.,5.}, {-.3,0.})},.1));
+    }
+    StaticMpcTestAccess::passingMode(grouped,true);
+    const Eigen::Vector3d goal(4.,1.,0.);
+    EXPECT_EQ(baseline.plan(model,goal),grouped.plan(model,goal));
+    ASSERT_TRUE(grouped.lastPlanValid());
+    const auto& evidence=grouped.optimizationEvidence();
+    EXPECT_EQ(baseline.optimizationEvidence().weighted_costs,evidence.weighted_costs);
+    EXPECT_EQ(baseline.getBestControls(),grouped.getBestControls());
+    EXPECT_EQ(evidence.output_passing_mode,0);
+    ASSERT_EQ(evidence.passing_iterations.size(),2u);
+    for (const auto& iteration:evidence.passing_iterations) {
+        EXPECT_EQ(iteration.selected_mode,0);
+        EXPECT_EQ(iteration.weighted_samples,64);
+    }
+}
+
+TEST(PassingModeRuntime, SingleAvailableSideKeepsOriginalWeightsAndControl) {
+    MpcController baseline, grouped;
+    const auto model=StaticMpcTestAccess::model();
+    for (auto* controller : {&baseline,&grouped}) {
+        StaticMpcTestAccess::configure(*controller);
+        StaticMpcTestAccess::horizon(*controller, 8);
+        StaticMpcTestAccess::sampling(*controller, 256, 1, .35);
+        controller->setConvexCorridor({box(-3.,9.,-6.,.10)});
+        ASSERT_TRUE(controller->setTimedPedestrians({movingBox({1.5,0.}, {-.35,0.})},0.));
+    }
+    StaticMpcTestAccess::passingMode(grouped,true);
+    const Eigen::Vector3d goal(4.,0.,0.);
+    EXPECT_EQ(baseline.plan(model,goal),grouped.plan(model,goal));
+    ASSERT_TRUE(grouped.lastPlanValid());
+    const auto& evidence=grouped.optimizationEvidence();
+    EXPECT_EQ(baseline.optimizationEvidence().weighted_costs,evidence.weighted_costs);
+    EXPECT_EQ(baseline.getBestControls(),grouped.getBestControls());
+    ASSERT_EQ(evidence.passing_iterations.size(),1u);
+    const auto& iteration=evidence.passing_iterations.front();
+    EXPECT_GT(iteration.positive,0);
+    EXPECT_EQ(iteration.negative,0);
+    EXPECT_EQ(iteration.selected_mode,0);
+    EXPECT_EQ(iteration.weighted_samples,evidence.valid);
 }
 
 TEST(MarginMpcRuntime, OverlapSlackRemainsConservativeAtSeam) {
@@ -738,23 +881,29 @@ TEST(MarginMpcRuntime, DISABLED_BenchmarkSameBudget) {
         movingBox({1.8, 2.}, {0., -.1}), movingBox({4.8, 1.5}, {-.1, 0.}),
         movingBox({-.8, -2.}, {0., .1})};
     for (size_t count : {0u, 1u, 5u}) {
-        std::array<std::vector<double>,2> timings;
+        std::array<std::vector<double>,4> timings;
+        std::array<int,4> grouped = {};
         ASSERT_TRUE(controller.setTimedPedestrians({people.begin(), people.begin()+count}, .1));
         for (int repeat=0; repeat<105; ++repeat) {
-            for (int mode=0; mode<2; ++mode) {
-                StaticMpcTestAccess::marginCost(controller, mode==1);
+            for (size_t mode=0; mode<timings.size(); ++mode) {
+                StaticMpcTestAccess::marginCost(controller, mode%2 == 1);
+                StaticMpcTestAccess::passingMode(controller, mode/2 == 1);
                 controller.resetWarmStart();
                 StaticMpcTestAccess::seed(controller, 0);
                 controller.plan(model, {5.,0.,0.});
                 ASSERT_TRUE(controller.lastPlanValid());
-                if (repeat>=5) timings[mode].push_back(controller.lastPlanTimeMs());
+                if (repeat>=5) {
+                    timings[mode].push_back(controller.lastPlanTimeMs());
+                    for (const auto& iteration : controller.optimizationEvidence().passing_iterations)
+                        grouped[mode] += iteration.selected_mode != 0;
+                }
             }
         }
         for (size_t mode=0; mode<timings.size(); ++mode) {
             auto& times = timings[mode];
             std::sort(times.begin(),times.end());
-            std::cout<<"MARGIN_BENCH people="<<count<<" enabled="<<mode
-                     <<" median_ms="<<times[50]<<" p95_ms="<<times[94]<<'\n';
+            std::cout<<"MPPI_BENCH people="<<count<<" margin="<<mode%2<<" passing="<<mode/2
+                     <<" median_ms="<<times[50]<<" p95_ms="<<times[94]<<" grouped="<<grouped[mode]<<'\n';
         }
     }
 }
