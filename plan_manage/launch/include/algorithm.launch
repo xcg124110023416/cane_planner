@@ -81,6 +81,7 @@
     <arg name="mpc_d_pedestrian_comfort" default="0.35"/>
     <arg name="mpc_w_corridor_margin" default="6.0"/>
     <arg name="mpc_w_pedestrian_margin" default="10.0"/>
+    <arg name="mpc_random_seed" default="0"/>
     <arg name="mpc_passing_mode_enable" default="false"/>
     <arg name="mpc_passing_interact_dist" default="2.8"/>
     <arg name="mpc_passing_min_winding" default="0.30"/>
@@ -275,7 +276,7 @@
         <param name="mpc/sample_vis_count" value="20" type="int"/>
         <param name="mpc/horizon_steps" value="10" type="int"/>
         <param name="mpc/num_samples" value="$(arg mpc_num_samples)" type="int"/>
-        <param if="$(eval arg('planner') == 3)" name="mpc/random_seed" value="0" type="int"/>
+        <param if="$(eval arg('planner') == 3)" name="mpc/random_seed" value="$(arg mpc_random_seed)" type="int"/>
         <!-- Planner 3: CV prediction + matched-time polygon intersection (SAT).
              The circumscribed octagon encloses this COM-centered circular radius. -->
         <param if="$(eval arg('planner') == 3)" name="mpc/timed_collision_enable" value="$(arg mpc_timed_collision_enable)" type="bool"/>

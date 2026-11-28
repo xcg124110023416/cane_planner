@@ -36,6 +36,7 @@
     <arg name="mpc_d_pedestrian_comfort" default="0.35"/>
     <arg name="mpc_w_corridor_margin" default="6.0"/>
     <arg name="mpc_w_pedestrian_margin" default="10.0"/>
+    <arg name="mpc_random_seed" default="0"/>
     <arg name="mpc_passing_mode_enable" default="false"/>
     <arg name="mpc_passing_interact_dist" default="2.8"/>
     <arg name="mpc_passing_min_winding" default="0.30"/>
@@ -134,6 +135,7 @@
         <arg name="mpc_d_pedestrian_comfort" value="$(arg mpc_d_pedestrian_comfort)"/>
         <arg name="mpc_w_corridor_margin" value="$(arg mpc_w_corridor_margin)"/>
         <arg name="mpc_w_pedestrian_margin" value="$(arg mpc_w_pedestrian_margin)"/>
+        <arg name="mpc_random_seed" value="$(arg mpc_random_seed)"/>
         <arg name="mpc_passing_mode_enable" value="$(arg mpc_passing_mode_enable)"/>
         <arg name="mpc_passing_interact_dist" value="$(arg mpc_passing_interact_dist)"/>
         <arg name="mpc_passing_min_winding" value="$(arg mpc_passing_min_winding)"/>

@@ -57,6 +57,8 @@ Planner 3 默认关闭安全裕度打分。轻量仿真可追加 `mpc_margin_cos
 
 轻量仿真追加 `mpc_passing_mode_enable:=true`，或在 pedsim 启动器追加 `--passing-mode`。Planner 3 在每次规划中选一名最接近初始预测轨迹的行人。若左右两种绕法各有至少 3 条可行样本，MPPI 先选一组，再在组内加权。其他情况沿用对全部可行样本的加权。该功能默认关闭，可与安全裕度打分独立启用。
 
+配对实验可在轻量仿真设置 `mpc_random_seed:=0`，在 pedsim 启动器设置 `--mpc-seed 0`。阶段 3 记录了迎面、横穿与双人交会的完整导航结果，并提供在相同规划输入上重放分组决策的工具。[实验方法与结果](docs/PLANNER3_MPPI_STAGE3_RESULTS.md)
+
 ### 可选的转向反应延迟实验
 
 planner 3 的轻量仿真默认仍使用理想执行。追加 `human_response_enable:=true human_reaction_delay:=0.3` 可只启用**转向引导反应延迟**，例如：

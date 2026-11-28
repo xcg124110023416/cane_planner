@@ -33,7 +33,15 @@ parser.add_argument('--reaction-delay', type=float, default=.3)
 parser.add_argument('--margin-cost', action='store_true')
 parser.add_argument('--passing-mode', action='store_true')
 parser.add_argument('--goal-offset-y', type=float, default=0., help='Offset the preset robot goal to exercise steering')
+parser.add_argument('--mpc-seed', type=int, default=0)
+parser.add_argument('--pedestrian-comfort', type=float, default=.35)
+parser.add_argument('--trial-dir', type=Path, help='Write a new directory with paired-trial evidence')
+parser.add_argument('--capture-input', action='store_true', help='Save first bilateral and supported MPPI inputs')
 args = parser.parse_args()
+if args.capture_input and not (args.passing_mode and args.trial_dir):
+    parser.error('capture-input requires passing-mode and trial-dir')
+if args.trial_dir:
+    args.trial_dir.mkdir(parents=True, exist_ok=False)
 scenario = args.scenario
 edit_scene = args.edit_scene
 repeat_goals = args.repeat_goals
@@ -56,6 +64,7 @@ os.environ['ROS_HOSTNAME'] = '127.0.0.1'
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 os.environ.pop('ROS_IP', None)
 logpath = Path('/tmp/cane-pedsim-%s-%s.log' % (evidence_tag, scenario))
+if args.trial_dir: logpath = args.trial_dir/'ros.log'
 log = logpath.open('w')
 round_env = os.environ.copy()
 clock_test = tempfile.TemporaryDirectory(prefix='cane-pedsim-clock-test.') if args.clock_jumps else None
@@ -79,6 +88,7 @@ round_command = ['bash', str(package/'scripts/start_pedsim_navigation.sh'),
                             'start', '--world', 'blank', '--scenario', scenario, '--fresh-scene', '--no-rviz',
                             '--pedestrian-mode', args.pedestrian_mode, '--port', str(port)]
 if args.human_response: round_command += ['--human-response', '--reaction-delay', str(args.reaction_delay)]
+round_command += ['--mpc-seed', str(args.mpc_seed), '--pedestrian-comfort', str(args.pedestrian_comfort)]
 if args.margin_cost: round_command += ['--margin-cost']
 if args.passing_mode: round_command += ['--passing-mode']
 process = subprocess.Popen(round_command,
@@ -124,6 +134,12 @@ try:
         rospy.Subscriber('/mpc/path', NavPath, lambda msg: paths.append(len(msg.poses)), queue_size=10),
         rospy.Subscriber('/simulation_generator/global_cloud', PointCloud2,
                          lambda msg: clouds.append((msg.width*msg.height, msg.header.frame_id)), queue_size=1)]
+    recorder = None
+    if args.trial_dir:
+        from mppi_trial_record import TrialRecord
+        recorder = TrialRecord(args.trial_dir, args.capture_input)
+        assert recorder.config['mpc']['random_seed'] == args.mpc_seed
+        assert recorder.config['mpc']['d_pedestrian_comfort'] == args.pedestrian_comfort
     startpub = rospy.Publisher('/initialpose', PoseWithCovarianceStamped, queue_size=1, latch=True)
     goalpub = rospy.Publisher('/move_base_simple/goal', PoseStamped, queue_size=1, latch=True)
     deadline = time.monotonic()+15
@@ -183,8 +199,10 @@ try:
         if odoms:
             p = odoms[-1].pose.pose.position
             reached = math.hypot(p.x-goal.pose.position.x, p.y-goal.pose.position.y) < .2
-            if reached and time.monotonic()-began >= 9. and (not repeat_goals or arrivals): break
+            if reached and time.monotonic()-began >= 9. and (not (repeat_goals or recorder) or arrivals): break
         time.sleep(.1)
+    if recorder:
+        recorder.save(goal, scene, odoms, agents, observations, execution, transactions, optimization_evidence)
     if repeat_goals:
         assert reached and arrivals, 'first navigation did not complete arrival'
         # Re-place the robot, then take two seconds to choose the next goal
@@ -323,6 +341,9 @@ try:
                   pedestrian_first=[people[0].pose.position.x, people[0].pose.position.y] if people else None,
                   pedestrian_last=[people[-1].pose.position.x, people[-1].pose.position.y] if people else None)
     reportpath = Path('/tmp/cane-pedsim-%s-%s.json' % (evidence_tag, scenario))
+    if recorder:
+        reportpath = args.trial_dir/'report.json'
+        report.update(mpc_seed=args.mpc_seed, config_sha256=recorder.config_hash)
     reportpath.write_text(json.dumps(report, indent=2)+'\n')
     print(json.dumps(report, indent=2), flush=True)
     assert reached, 'robot did not reach the requested goal'

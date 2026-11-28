@@ -291,7 +291,7 @@ namespace cane_planner
         MpcController::CollisionWitness execution_witness_;
         std::mutex fsmMutex_;
         ros::Timer execution_timer_;
-        ros::Publisher execution_diag_pub_;
+        ros::Publisher execution_diag_pub_, mppi_replay_pub_;
         bool human_response_enabled_=false, execution_rebuild_corridor_=false;
         SteeringResponse human_response_;
         bool human_response_guard_stopped_=false;
