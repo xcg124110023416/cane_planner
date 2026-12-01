@@ -106,7 +106,7 @@ def summarize(directory, row):
     config = yaml.safe_load(cfg_bytes)
     mpc = config['mpc']
     assert (row['seed'],row['passing'],row['margin'],row['comfort']) == (
-        mpc['random_seed'],mpc['passing_mode_enable'],mpc['margin_cost_enable'],mpc['d_pedestrian_comfort'])
+        mpc['random_seed'],mpc['passing_mode_enable'],mpc['margin_cost_enable'],mpc[row.get('comfort_parameter', 'd_pedestrian_comfort')])
     begin = trace['goal']
     arrivals = trace['arrival']
     if not arrivals:  # rosout may be flushed after the final odometry callback.
@@ -179,16 +179,18 @@ def main():
             trials.append(dict(**row, missing_metrics=True))
     # Compute differences within the same scene and MPPI seed before pooling.
     paired = []
-    by_cell = {(r['scenario'],r['seed'],r['margin'],r['passing'],r['comfort']):r for r in trials}
+    by_cell = {(r.get('comfort_parameter'),r['scenario'],r['seed'],r['margin'],r['passing'],r['comfort']):r for r in trials}
     for treated in trials:
         comparisons = []
-        if treated['comfort'] != .35:
-            comparisons.append(('comfort',treated['margin'],treated['passing'],.35))
+        parameter = treated.get('comfort_parameter')
+        default_comfort = .25 if parameter == 'd_corridor_comfort' else .35
+        if treated['comfort'] != default_comfort:
+            comparisons.append(('comfort',treated['margin'],treated['passing'],default_comfort))
         else:
-            if treated['margin']: comparisons.append(('margin',False,treated['passing'],.35))
-            if treated['passing']: comparisons.append(('passing',treated['margin'],False,.35))
+            if treated['margin']: comparisons.append(('margin',False,treated['passing'],default_comfort))
+            if treated['passing']: comparisons.append(('passing',treated['margin'],False,default_comfort))
         for effect, margin, passing, comfort in comparisons:
-            control = by_cell.get((treated['scenario'],treated['seed'],margin,passing,comfort))
+            control = by_cell.get((parameter,treated['scenario'],treated['seed'],margin,passing,comfort))
             if not control or control.get('missing_metrics') or treated.get('missing_metrics'): continue
             result = dict(effect=effect, scene=treated['scenario'], seed=treated['seed'],
                           control=control['name'], treated=treated['name'])

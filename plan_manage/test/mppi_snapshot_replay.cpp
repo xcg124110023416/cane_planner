@@ -13,6 +13,8 @@ int MppiReplayAccess::baselineNonzero(MpcController controller, const LFPC::Ptr&
     const Eigen::Vector3d& goal, const Eigen::Vector2d& final_goal, double radius, double expected_ess) {
     controller.timed_root_ = base->getCOMPos().head<2>();
     controller.timed_root_yaw_ = base->getNextIterState().z();
+    controller.footprint_local_ = HumanCaneFootprint::relative(controller.cfg_.footprint, 0.);
+    controller.prepareCorridorBoundary();
     auto mean = controller.warm_start_;
     if (mean.empty()) mean.assign(controller.cfg_.horizon_steps, 0.);
     std::vector<double> costs;

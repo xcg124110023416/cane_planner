@@ -9,11 +9,10 @@
   <arg name="timed_corridor_preview" default="false"/>
   <arg name="human_response_enable" default="false"/>
   <arg name="human_reaction_delay" default="0.3"/>
+  <arg name="mpc_timed_rollout_reject" default="false"/>
   <arg name="mpc_margin_cost_enable" default="false"/>
   <arg name="mpc_d_corridor_comfort" default="0.25"/>
-  <arg name="mpc_d_pedestrian_comfort" default="0.35"/>
   <arg name="mpc_w_corridor_margin" default="6.0"/>
-  <arg name="mpc_w_pedestrian_margin" default="10.0"/>
   <arg name="mpc_random_seed" default="0"/>
   <arg name="mpc_passing_mode_enable" default="false"/>
   <arg name="mpc_passing_interact_dist" default="2.8"/>
@@ -37,11 +36,10 @@
     <arg name="timed_corridor_preview" value="$(arg timed_corridor_preview)"/>
     <arg name="human_response_enable" value="$(arg human_response_enable)"/>
     <arg name="human_reaction_delay" value="$(arg human_reaction_delay)"/>
+    <arg name="mpc_timed_rollout_reject" value="$(arg mpc_timed_rollout_reject)"/>
     <arg name="mpc_margin_cost_enable" value="$(arg mpc_margin_cost_enable)"/>
     <arg name="mpc_d_corridor_comfort" value="$(arg mpc_d_corridor_comfort)"/>
-    <arg name="mpc_d_pedestrian_comfort" value="$(arg mpc_d_pedestrian_comfort)"/>
     <arg name="mpc_w_corridor_margin" value="$(arg mpc_w_corridor_margin)"/>
-    <arg name="mpc_w_pedestrian_margin" value="$(arg mpc_w_pedestrian_margin)"/>
     <arg name="mpc_random_seed" value="$(arg mpc_random_seed)"/>
     <arg name="mpc_passing_mode_enable" value="$(arg mpc_passing_mode_enable)"/>
     <arg name="mpc_passing_interact_dist" value="$(arg mpc_passing_interact_dist)"/>

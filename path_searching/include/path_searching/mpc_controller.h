@@ -34,7 +34,6 @@ public:
         double max_al = 0.4;
         double min_al = 0.05;
         double max_aw = 0.15;
-        double max_api = 0.5236;     // ~30 deg
 
         // Cost weights
         double w_steer = 0.5;
@@ -42,9 +41,7 @@ public:
         double w_dapi = 0.0;    // steering rate penalty: |api[n] - api[n-1]|
         bool margin_cost_enable = false;
         double d_corridor_comfort = .25;
-        double d_pedestrian_comfort = .35;
         double w_corridor_margin = 6.;
-        double w_pedestrian_margin = 10.;
         bool passing_mode_enable = false;
         double passing_interact_dist = 2.8;
         double passing_min_winding = .30;
@@ -58,6 +55,7 @@ public:
         double nominal_aw = 0.1; // LFPC bias; ~0.415 m steady lateral foot spacing at launch timing
 
         bool timed_collision_enable = true;
+        bool timed_rollout_reject = false;
         double timed_robot_radius = 0.25;
         HumanCaneFootprint::Config footprint;
 
@@ -135,7 +133,8 @@ public:
     bool setTimedPedestrians(const std::vector<TimedPedestrianCollision::Obstacle>& obstacles,
                              double observation_age);
     void clearTimedPedestrians();
-    // Called with the SAME observation at the actual execution epoch, before integration.
+    // Recheck the root and admitted step at the actual execution epoch.
+    // Full-horizon rejection also rechecks the forecast suffix in legacy mode.
     bool revalidateTimedPath(double observation_age);
     const TimedPedestrianCollision& timedCollision() const { return timed_collision_; }
     double timedObservationAge() const { return timed_observation_age_; }
@@ -176,10 +175,12 @@ private:
     CollisionDetection::Ptr collision_;
     bool has_convex_corridor_ = false;
     std::vector<ConvexCorridor::Segment> convex_corridor_segments_;
+    std::vector<ConvexCorridor::BoundaryEdge> corridor_boundary_;
 
     struct Rollout {
         bool valid=false, terminal=false;
         int steps=0;
+        size_t first_step_samples=0;
         double cost=std::numeric_limits<double>::infinity();
         std::vector<Eigen::Vector3d> path;
         std::vector<double> times;
@@ -204,16 +205,11 @@ private:
     Rollout rolloutSequence(const LFPC& base, const ControlSequence& controls,
                             const Eigen::Vector3d& goal, const Eigen::Vector2d* final_goal,
                             double final_radius, std::vector<Footstep>* footsteps = nullptr);
-    struct MarginCost {
-        double sum = 0.;
-        size_t samples = 0;
-        size_t segment_hint = 0;
-    };
     bool advance(LFPC& state, double action, std::vector<Eigen::Vector3d>& path,
                  double& elapsed, std::vector<double>* times = nullptr, std::vector<double>* yaws = nullptr,
-                 std::vector<Footstep>* footsteps = nullptr, MarginCost* margin = nullptr);
+                 std::vector<Footstep>* footsteps = nullptr, double* clearance = nullptr);
     bool spatialFree(const Eigen::Vector2d& com);
-    double corridorClearance(const Eigen::Vector2d& com, double cap, size_t& hint) const;
+    void prepareCorridorBoundary();
     HumanCaneFootprint::Polygon relativeFootprint(double yaw) const;
     HumanCaneFootprint::Polygon footprint_local_;
     bool timedFree(const Eigen::Vector2d& com, double future_time, double age,double yaw = 0.);
@@ -227,6 +223,7 @@ private:
     // Best path from last plan
     std::vector<Eigen::Vector3d> best_path_;
     std::vector<double> best_times_;
+    size_t first_step_samples_=0;
     std::vector<double> best_yaws_;
     std::vector<Footstep> best_footsteps_;
 
