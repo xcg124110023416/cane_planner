@@ -142,6 +142,7 @@ public:
     const std::vector<double>& getBestTimes() const { return best_times_; }
     const std::vector<double>& getBestYaws() const { return best_yaws_; }
     const HumanCaneFootprint::Config& footprintConfig() const { return cfg_.footprint; }
+    int horizonSteps() const { return cfg_.horizon_steps; }
     bool timedCollisionEnabled() const { return cfg_.timed_collision_enable; }
     HumanCaneFootprint::Polygon robotFootprintAt(const Eigen::Vector2d&,double yaw) const;
     struct CollisionWitness {

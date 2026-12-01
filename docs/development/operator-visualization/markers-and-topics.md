@@ -112,6 +112,15 @@ async result must pass source/receipt freshness and route/goal revision before
 publication; TTL never outlives the bound source. No motion authority. RViz names
 are MPC_ActiveCorridor, MPC_HumanCane and MPC_CorridorPreview.
 
+With `timed_corridor_preview:=true`, MPC_CorridorPreview draws stacked
+`timed_layer_1` through `timed_layer_5` on the same topic. The layers group whole
+MPPI steps and cover its full prediction window. Labels show the
+prediction interval in seconds relative to the snapshot and the number of valid
+spatial segments. Cyan outlines show certified cells. Orange outlines show the
+pedestrian swept footprints for the interval. Red lines show failed reference
+segments, and yellow lines show segments that exhausted the generation budget.
+Use the Orbit view or select one layer by namespace to inspect a single slice.
+
 Planner force diagnostics share `/mpc/convex_corridor`: cyan map repulsion,
 orange robot repulsion, blue peer repulsion, magenta total and green observed velocity. Their
 namespaces are `mpc_pedestrian_map_force`, `mpc_pedestrian_robot_force`,

@@ -180,4 +180,56 @@ TEST(FiriAdaptive, ForwardReferenceCannotStallBetweenSideObstacles) {
             [&](const C::Segment& r){return C::contains(r,p);}));
     }
 }
+TEST(TimeLayeredCorridor, DenseReferenceKeepsFirstThreeBoundedSegments) {
+    Path path;
+    for(int i=0;i<=45;++i)path.emplace_back(1.+.13*i,3.);
+    C generator;
+    const auto preview=generator.buildTimeLayers(path,grid(),{},3,1.,10,.28);
+    ASSERT_EQ(4u,preview.reference.size());
+    EXPECT_EQ(path.front(),preview.reference.front());
+    EXPECT_NEAR(4.,preview.reference.back().x(),1e-9);
+    for(size_t i=1;i<preview.reference.size();++i)
+        EXPECT_NEAR(1.,(preview.reference[i]-preview.reference[i-1]).norm(),1e-9);
+    ASSERT_EQ(5u,preview.layers.size());
+    EXPECT_NEAR(2.8,preview.layers.back().end,1e-9);
+    for(size_t i=0;i<preview.layers.size();++i) {
+        const auto& layer=preview.layers[i];
+        EXPECT_NEAR(.56*i,layer.start,1e-9);
+        EXPECT_NEAR(.56*(i+1),layer.end,1e-9);
+        ASSERT_EQ(3u,layer.cells.size());
+        for(const auto& cell:layer.cells)good(cell);
+    }
+}
+
+TEST(TimeLayeredCorridor, ShortcutKeepsAStaticCorner) {
+    auto map=grid();map.blocked[12*48+12]=1;
+    const Path path{V(2.8,3.1),V(2.8,3.4),V(3.4,3.4),V(3.4,3.1)};
+    C generator;
+    const auto preview=generator.buildTimeLayers(path,map,{},3,1.,1,.28);
+    ASSERT_EQ(path,preview.reference);
+    ASSERT_EQ(1u,preview.layers.size());
+    for(const auto& cell:preview.layers.front().cells)good(cell);
+}
+
+TEST(TimeLayeredCorridor, CrossingClosesOnlyOneCellAndItReopens) {
+    const Path path{V(1.,3.),V(2.,3.),V(3.,3.),V(4.,3.)};
+    const C::MovingPolygon pedestrian{{V(2.4,2.3),V(2.6,2.3),V(2.6,2.5),V(2.4,2.5)},V(0.,1.)};
+    C generator;
+    const auto preview=generator.buildTimeLayers(path,grid(),{pedestrian},3,1.,3,.4);
+    ASSERT_EQ(path,preview.reference);
+    ASSERT_EQ(3u,preview.layers.size());
+    const auto& crossing=preview.layers[1];
+    ASSERT_EQ(3u,crossing.cells.size());
+    ASSERT_EQ(1u,crossing.swept_obstacles.size());
+    auto& swept=crossing.swept_obstacles.front();
+    ASSERT_EQ(4u,swept.size());
+    EXPECT_NEAR(.12,C::polygonArea(swept),1e-9);
+    good(crossing.cells[0]);
+    EXPECT_FALSE(crossing.cells[1].feasible);
+    EXPECT_EQ(C::FailureReason::DYNAMIC_REFERENCE_BLOCKED,crossing.cells[1].failure_reason);
+    good(crossing.cells[2]);
+    good(preview.layers.front().cells[1]);
+    good(preview.layers.back().cells[1]);
+}
+
 int main(int argc,char**argv){testing::InitGoogleTest(&argc,argv);return RUN_ALL_TESTS();}

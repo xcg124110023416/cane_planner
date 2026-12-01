@@ -6,6 +6,9 @@
     <arg name="convex_corridor_preview_enabled" default="true"/>
     <arg name="convex_corridor_preview_length" default="20.0"/>
     <arg name="convex_corridor_preview_period" default="0.2"/>
+    <arg name="timed_corridor_preview" default="false"/>
+    <arg name="timed_corridor_max_segments" default="3"/>
+    <arg name="timed_corridor_max_segment_length" default="1.0"/>
     <arg name="human_cane_enabled" default="true"/>
     <arg name="human_cane_body_radius" default="0.25"/>
     <arg name="human_cane_cane_length" default="0.65"/>
@@ -99,6 +102,9 @@
         <arg name="convex_corridor_preview_enabled" value="$(arg convex_corridor_preview_enabled)"/>
         <arg name="convex_corridor_preview_length" value="$(arg convex_corridor_preview_length)"/>
         <arg name="convex_corridor_preview_period" value="$(arg convex_corridor_preview_period)"/>
+        <arg name="timed_corridor_preview" value="$(arg timed_corridor_preview)"/>
+        <arg name="timed_corridor_max_segments" value="$(arg timed_corridor_max_segments)"/>
+        <arg name="timed_corridor_max_segment_length" value="$(arg timed_corridor_max_segment_length)"/>
         <arg name="human_cane_enabled" value="$(arg human_cane_enabled)"/>
         <arg name="human_cane_body_radius" value="$(arg human_cane_body_radius)"/>
         <arg name="human_cane_cane_length" value="$(arg human_cane_cane_length)"/>

@@ -97,6 +97,22 @@ public:
     // validate their entire local trajectory inside the returned regions.
     Result buildPrefix(const std::vector<Eigen::Vector2d>&, const Grid&,
                        const std::vector<Polygon>& dynamic_polygons = {}) const;
+    struct MovingPolygon {
+        Polygon hull;
+        Eigen::Vector2d velocity; // hull is already translated to time zero
+    };
+    struct TimeLayer {
+        double start, end;
+        std::vector<Polygon> swept_obstacles;
+        std::vector<Result> cells; // indexed by spatial segment
+    };
+    struct TimeLayers {
+        Polygon reference;
+        std::vector<TimeLayer> layers;
+        double elapsed_seconds = 0.;
+    };
+    TimeLayers buildTimeLayers(const Polygon& path, const Grid&, const std::vector<MovingPolygon>&,
+                               int max_segments, double max_length, int prediction_steps, double step_time) const;
     void setConfig(const Config& c) { cfg_ = c; }
     const Config& getConfig() const { return cfg_; }
 private:
