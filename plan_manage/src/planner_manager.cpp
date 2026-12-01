@@ -288,6 +288,9 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             nh.param("convex_corridor/preview_length",corridor_preview_length_,20.);
             nh.param("convex_corridor/preview_enabled",corridor_preview_enabled_,true);
             nh.param("convex_corridor/preview_period",corridor_preview_period_,.2);
+            nh.param("timed_corridor/preview",timed_corridor_preview_,false);
+            nh.param("timed_corridor/max_segments",timed_corridor_max_segments_,3);
+            nh.param("timed_corridor/max_segment_length",timed_corridor_max_segment_length_,1.);
             convex_corridor_->setConfig(cfg);
             nh.param("use_pedestrians", pedestrians_enabled_, false);
             nh.param("pedestrian/max_age", pedestrian_max_age_, .5);
@@ -1506,6 +1509,66 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             const double age=(now-preview->stamp).toSec(),receipt_age=(now-preview->receipt).toSec();
             const double remaining=preview->dynamic?pedestrian_max_age_-std::max(age,receipt_age):.6;
             if(age<0. || receipt_age<0. || remaining<=0.) {corridor_preview_pub_.publish(markers);return;}
+            if(timed_corridor_preview_) {
+                if(!preview->timed.layers.empty() && (!preview->dynamic || pedestrianDataValid(now))) {
+                    marker.header.stamp=preview->epoch;
+                    marker.action=visualization_msgs::Marker::ADD;
+                    marker.pose.orientation.w=1.;
+                    marker.lifetime=ros::Duration(std::min(.6,remaining));
+                    marker.scale.x=.025;
+                    const auto& timed=preview->timed;
+                    size_t valid=0,blocked=0,budget=0;
+                    double z=.24;
+                    for(size_t i=0;i<timed.layers.size();++i,z+=.19) {
+                        const auto& layer=timed.layers[i];
+                        const std::string layer_name="timed_layer_"+std::to_string(i+1);
+                        auto line=[&](const ConvexCorridor::Polygon& polygon,int id,bool close,
+                                      double r,double g,double b) {
+                            marker.ns=layer_name;marker.id=id;
+                            marker.type=visualization_msgs::Marker::LINE_STRIP;
+                            marker.pose.position=geometry_msgs::Point();
+                            marker.color.r=r;marker.color.g=g;marker.color.b=b;marker.color.a=.85;
+                            marker.points.clear();
+                            for(const auto& vertex:polygon) {
+                                geometry_msgs::Point point;point.x=vertex.x();point.y=vertex.y();point.z=z;
+                                marker.points.push_back(point);
+                            }
+                            if(close && !marker.points.empty())marker.points.push_back(marker.points.front());
+                            markers.markers.push_back(marker);
+                        };
+                        size_t available=0;
+                        for(size_t j=0;j<layer.cells.size();++j) {
+                            const auto& cell=layer.cells[j];
+                            if(cell.feasible) {
+                                for(const auto& region:cell.segments)line(region.vertices,j,true,.12,.85,.9);
+                                line({timed.reference[j],timed.reference[j+1]},20+j,false,.8,.94,1.);
+                                ++available;
+                            } else {
+                                const bool expired=cell.failure_reason==ConvexCorridor::FailureReason::BUDGET;
+                                line({timed.reference[j],timed.reference[j+1]},j,false,1.,expired?.75:.12,.08);
+                                budget+=expired;
+                                blocked+=cell.failure_reason==ConvexCorridor::FailureReason::DYNAMIC_REFERENCE_BLOCKED;
+                            }
+                        }
+                        valid+=available;
+                        for(size_t j=0;j<layer.swept_obstacles.size();++j)
+                            line(layer.swept_obstacles[j],100+j,true,1.,.55,.08);
+                        marker.ns=layer_name;marker.id=200;marker.points.clear();
+                        marker.type=visualization_msgs::Marker::TEXT_VIEW_FACING;marker.scale.z=.14;
+                        marker.pose.position.x=timed.reference.front().x();
+                        marker.pose.position.y=timed.reference.front().y();marker.pose.position.z=z+.08;
+                        marker.color.r=marker.color.g=marker.color.b=marker.color.a=1.;
+                        std::ostringstream label;
+                        label<<std::fixed<<std::setprecision(2)<<'+'<<layer.start<<" to +"<<layer.end<<" s  "
+                             <<available<<'/'<<layer.cells.size();
+                        marker.text=label.str();markers.markers.push_back(marker);
+                    }
+                    ROS_INFO_THROTTLE(1.,"[TimedCorridorPreview] layers=%zu segments=%zu valid=%zu blocked=%zu budget=%zu %.1f ms",
+                        timed.layers.size(),timed.reference.size()-1,valid,blocked,budget,1000.*timed.elapsed_seconds);
+                }
+                corridor_preview_pub_.publish(markers);
+                return;
+            }
             if(preview->dynamic) {
                 if(!pedestrians_enabled_ || !pedestrianDataValid(now) ||
                    pedestrian_geometry_.size()!=pedestrian_observations_.size()) {corridor_preview_pub_.publish(markers);return;}
@@ -1553,7 +1616,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
     void PlannerManager::updateCorridorPreviewLocked(const Eigen::Vector3d& pose,bool active_valid,
         const ros::Time& schedule_epoch)
     {
-        if(!active_valid || !corridor_preview_enabled_) {
+        if(!active_valid || (!corridor_preview_enabled_ && !timed_corridor_preview_)) {
             ++corridor_preview_revision_;publishCorridorPreviewLocked(nullptr);
             if(corridor_preview_job_.valid() && corridor_preview_job_.wait_for(std::chrono::seconds(0))==std::future_status::ready)
                 corridor_preview_job_.get();
@@ -1579,11 +1642,24 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         if(now<corridor_preview_next_)return;
         corridor_preview_started_=now;
         corridor_preview_next_=nextPeriodicDeadline(corridor_preview_next_,now,corridor_preview_period_);
-        auto path=ConvexCorridor::referencePath(global_waypoints_,global_wp_idx_,pose.head<2>(),corridor_preview_length_);
+        const int prediction_steps=timed_corridor_preview_ && mpc_controller_?mpc_controller_->horizonSteps():0;
+        const double step_time=timed_corridor_preview_ && lfpc_model_?lfpc_model_->stepDuration():0.;
+        const double path_length=timed_corridor_preview_?
+            timed_corridor_max_segments_*timed_corridor_max_segment_length_:corridor_preview_length_;
+        if(timed_corridor_preview_ && (timed_corridor_max_segments_<1 || timed_corridor_max_segments_>16 ||
+            !std::isfinite(path_length) || timed_corridor_max_segment_length_<.001 || path_length>80. ||
+            prediction_steps<1 || prediction_steps>32 || step_time<=0.)) {
+            ROS_WARN_THROTTLE(1.,"[TimedCorridorPreview] Invalid segment limit or MPPI timing.");
+            publishCorridorPreviewLocked(nullptr);return;
+        }
+        auto path=ConvexCorridor::referencePath(global_waypoints_,global_wp_idx_,pose.head<2>(),
+                                                timed_corridor_preview_?0.:path_length);
         if(path.size()<2){publishCorridorPreviewLocked(nullptr);return;}
         auto config=convex_corridor_->getConfig();config.root_yaw=pose.z();config.max_seconds=std::min(.1,config.max_seconds);
         Eigen::Vector2d lo=path.front(),hi=lo;
-        for(const auto& p:path){lo=lo.cwiseMin(p);hi=hi.cwiseMax(p);}
+        if(timed_corridor_preview_) {
+            lo.array()-=path_length;hi.array()+=path_length;
+        } else for(const auto& p:path){lo=lo.cwiseMin(p);hi=hi.cwiseMax(p);}
         const auto padding=Eigen::Vector2d::Constant(config.local_radius).eval();
         ConvexCorridor::Grid grid;Eigen::Vector2i size;std::string reason;
         if(!collision_->getStaticCorridorGrid(lo-padding,hi+padding,grid.origin,grid.resolution,size,grid.blocked,reason)) {
@@ -1598,6 +1674,24 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         auto polygons=currentPedestrianPolygonsLocked(created);
         const ros::Time stamp=dynamic?pedestrian_header_.stamp:created,receipt=dynamic?pedestrian_receipt_:created;
         const uint64_t revision=corridor_preview_revision_;
+        if(timed_corridor_preview_) {
+            std::vector<ConvexCorridor::MovingPolygon> obstacles;
+            for(size_t i=0;i<polygons.size();++i)
+                obstacles.push_back({std::move(polygons[i]),pedestrian_observations_[i].velocity});
+            const int max_segments=timed_corridor_max_segments_;
+            const double max_length=timed_corridor_max_segment_length_;
+            corridor_preview_job_=std::async(std::launch::async,
+                [path=std::move(path),grid=std::move(grid),config,obstacles=std::move(obstacles),created,
+                 stamp,receipt,revision,dynamic,max_segments,max_length,prediction_steps,step_time]() {
+                    CorridorPreview preview;
+                    preview.epoch=created;preview.stamp=stamp;preview.receipt=receipt;
+                    preview.revision=revision;preview.dynamic=dynamic;
+                    ConvexCorridor generator;generator.setConfig(config);
+                    preview.timed=generator.buildTimeLayers(path,grid,obstacles,max_segments,max_length,prediction_steps,step_time);
+                    return preview;
+                });
+            return;
+        }
         // Worker owns only immutable value copies: no ROS callbacks, route recovery,
         // controller changes, manager access, or accepted-observation lock.
         corridor_preview_job_=std::async(std::launch::async,
@@ -3363,7 +3457,8 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             // Keep the map's simulated pose override fresh without advancing LFPC.
             if (simulation_ && !gazebo_sim_)
                 publishSimOdom(true);
-            publishHumanCaneLocked(corridor_pose,false);updateCorridorPreviewLocked(corridor_pose,false);
+            publishHumanCaneLocked(corridor_pose,false);
+            updateCorridorPreviewLocked(corridor_pose,timed_corridor_preview_,schedule_epoch);
             return false;
         }
 

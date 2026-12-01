@@ -463,6 +463,147 @@ ConvexCorridor::Result ConvexCorridor::buildStatic(const Poly&path,const Grid&gr
 ConvexCorridor::Result ConvexCorridor::buildPrefix(const Poly&path,const Grid&grid,const std::vector<Poly>& dynamic) const {
     return build(path,grid,dynamic,true);
 }
+
+ConvexCorridor::TimeLayers ConvexCorridor::buildTimeLayers(const Poly& path, const Grid& grid,
+    const std::vector<MovingPolygon>& obstacles, int max_segments, double max_length,
+    int prediction_steps, double step_time) const {
+    TimeLayers out;
+    if(path.size()<2 || max_segments<1 || max_segments>16 || prediction_steps<1 || prediction_steps>32 ||
+       !std::isfinite(max_length) || max_length<.001 || max_length>=2.*(cfg_.local_radius-cfg_.clearance) ||
+       !std::isfinite(step_time) || step_time<=0. || !std::isfinite(prediction_steps*step_time) ||
+       !std::isfinite(cfg_.max_seconds) || cfg_.max_seconds<=0. || !std::isfinite(cfg_.clearance) || cfg_.clearance<=0. ||
+       !grid.origin.allFinite() || !std::isfinite(grid.resolution) || grid.resolution<.01 ||
+       grid.width<=0 || grid.height<=0 || grid.blocked.size()!=size_t(grid.width)*grid.height ||
+       obstacles.size()>kMaxPedestrians || std::any_of(path.begin(),path.end(),[](const V& point){
+           return !point.allFinite() || point.cwiseAbs().maxCoeff()>1e4;
+       }))return out;
+    for(const auto& obstacle:obstacles)
+        if(!obstacle.velocity.allFinite() || !(obstacle.velocity.norm()<=10.) || obstacle.hull.size()<3 ||
+           obstacle.hull.size()>32 || std::any_of(obstacle.hull.begin(),obstacle.hull.end(),[](const V& point){
+               return !point.allFinite() || point.cwiseAbs().maxCoeff()>1e4;
+           }))return out;
+    const auto began=Clock::now();
+    const auto end=began+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(cfg_.max_seconds));
+
+    auto clear_chord=[&](const V& a,const V& b) {
+        // For an axis-aligned cell and a segment, the two map axes and the
+        // segment normal suffice. Expand the cell before testing the chord.
+        const V mid=.5*(a+b), delta=b-a, normal(-delta.y(),delta.x());
+        const V pad=V::Constant(cfg_.clearance+1e-9);
+        const V lo=(a.cwiseMin(b)-pad-grid.origin)/grid.resolution;
+        const V hi=(a.cwiseMax(b)+pad-grid.origin)/grid.resolution;
+        if((lo.array()<0.).any() || (hi.array()>=V(grid.width,grid.height).array()).any())return false;
+        const Eigen::Vector2i first=lo.array().floor().cast<int>(),last=hi.array().floor().cast<int>();
+        const double extent=(.5*grid.resolution+pad.x())*normal.cwiseAbs().sum();
+        for(int y=first.y();y<=last.y();++y)for(int x=first.x();x<=last.x();++x) {
+            if(!grid.blocked[size_t(y)*grid.width+x])continue;
+            const V center=grid.origin+grid.resolution*V(x+.5,y+.5);
+            if(std::abs(normal.dot(center-mid))<=extent)return false;
+        }
+        for(const auto& obstacle:obstacles) {
+            Poly local;
+            for(const auto& point:obstacle.hull)local.push_back(point-a);
+            Diagnostics diagnostic;
+            try {separate(local,V::Zero(),delta,V::Zero(),M::Identity(),cfg_,end,diagnostic);}
+            catch(const Failure&) {return false;}
+        }
+        return true;
+    };
+
+    // Greedily join A* vertices with a clear chord, stop at the segment cap,
+    // and take the first max_segments from the live pose toward the goal.
+    out.reference.push_back(path.front());
+    size_t next=1;
+    while(next<path.size() && out.reference.size()<=size_t(max_segments) && Clock::now()<end) {
+        const V anchor=out.reference.back();
+        const size_t first=next;
+        V last=anchor;
+        while(next<path.size() && Clock::now()<end) {
+            const V delta=path[next]-anchor;
+            const double length=delta.norm();
+            if(length>max_length || !clear_chord(anchor,path[next]))break;
+            last=path[next++];
+        }
+        if((last-anchor).squaredNorm()<1e-16) {
+            if(next>=path.size())break;
+            const V delta=path[next]-anchor;
+            const double length=delta.norm();
+            if(length<1e-8) {++next;continue;}
+            // Retain an original edge when no shortcut works. FIRI reports
+            // whether that seed is blocked in each individual time window.
+            last=anchor+delta*std::min(1.,max_length/length);
+            if(length<=max_length)++next;
+        } else if(next<path.size() && next>first) {
+            // A vertex exactly at the cap is preferable to a short final
+            // remainder when the next edge crosses the cap.
+            const V delta=path[next]-last;
+            const V start=last-anchor;
+            const double squared=delta.squaredNorm();
+            const double dot=start.dot(delta);
+            if(squared>1e-16 && (path[next]-anchor).norm()>max_length) {
+                const double t=(-dot+std::sqrt(std::max(0.,dot*dot+squared*(max_length*max_length-start.squaredNorm()))))/squared;
+                const V clipped=last+std::max(0.,std::min(1.,t))*delta;
+                if(clear_chord(anchor,clipped))last=clipped;
+            }
+        }
+        out.reference.push_back(last);
+    }
+
+    const size_t segments=out.reference.size()-1;
+    if(segments==0) {out.reference.clear();return out;}
+    auto settings=cfg_;
+    settings.adaptive_sampling=false;
+    ConvexCorridor builder;
+    const int layers=std::min(5,prediction_steps);
+    for(int index=0;index<layers;++index) {
+        // Group whole MPPI steps while preserving the end of the prediction horizon.
+        const int first_step=index*prediction_steps/layers;
+        const int last_step=(index+1)*prediction_steps/layers;
+        TimeLayer layer{first_step*step_time,last_step*step_time,{}, {}};
+        for(const auto& obstacle:obstacles) {
+            Poly points;
+            for(const auto& vertex:obstacle.hull) {
+                points.push_back(vertex+layer.start*obstacle.velocity);
+                points.push_back(vertex+layer.end*obstacle.velocity);
+            }
+            auto hull=PedestrianPolygon::convexHull(points);
+            // Near-collinear vertices from a translation can violate FIRI's
+            // strict convexity tolerance. Use an enclosing rectangle in that case.
+            bool strict=hull.size()>=3 && hull.size()<=32;
+            for(size_t i=0;strict && i<hull.size();++i) {
+                const V edge=hull[(i+1)%hull.size()]-hull[i];
+                if(edge.norm()<=1e-8) {strict=false;break;}
+                for(size_t j=0;j<hull.size();++j)if(j!=i && j!=(i+1)%hull.size()) {
+                    const V offset=hull[j]-hull[i];
+                    if(edge.x()*offset.y()-edge.y()*offset.x()<=1e-10) {strict=false;break;}
+                }
+            }
+            if(!strict) {
+                Eigen::AlignedBox<double,2> bounds;
+                for(const auto& point:points)bounds.extend(point);
+                const V lo=bounds.min(),hi=bounds.max();
+                hull={lo,V(hi.x(),lo.y()),hi,V(lo.x(),hi.y())};
+            }
+            layer.swept_obstacles.push_back(std::move(hull));
+        }
+        for(size_t i=0;i<segments;++i) {
+            settings.max_seconds=std::chrono::duration<double>(end-Clock::now()).count();
+            if(settings.max_seconds<=0.) {
+                Result budget;budget.failure_reason=FailureReason::BUDGET;layer.cells.push_back(std::move(budget));
+                continue;
+            }
+            const Poly seed{out.reference[i],out.reference[i+1]};
+            settings.max_segment_length=std::max(.001,(seed.back()-seed.front()).norm());
+            settings.footprint.enabled=cfg_.footprint.enabled && index==0 && i==0;
+            builder.setConfig(settings);
+            layer.cells.push_back(builder.buildStatic(seed,grid,layer.swept_obstacles));
+        }
+        out.layers.push_back(std::move(layer));
+    }
+    out.elapsed_seconds=std::chrono::duration<double>(Clock::now()-began).count();
+    return out;
+}
+
 ConvexCorridor::Result ConvexCorridor::build(const Poly&path,const Grid&grid,const std::vector<Poly>& dynamic,bool allow_prefix) const {
     Result out;out.has_dynamic_input=!dynamic.empty();out.diagnostics.stage=FailureStage::INPUT;const auto began=Clock::now();const auto&c=cfg_;
     std::vector<double> arc;Clock::time_point end;

@@ -82,11 +82,16 @@ namespace cane_planner
         std::string corridor_failure_directory_;
         double corridor_planning_length_ = 8., corridor_preview_length_ = 20.;
         bool corridor_preview_enabled_ = false;
+        bool timed_corridor_preview_ = false;
+        int timed_corridor_max_segments_ = 3;
+        double timed_corridor_max_segment_length_ = 1.;
         double corridor_preview_period_ = .2;
         ros::Time corridor_preview_started_, corridor_preview_next_;
         uint64_t corridor_preview_revision_ = 0;
         struct CorridorPreview {
             ConvexCorridor::Result result;
+            ConvexCorridor::TimeLayers timed;
+            ros::Time epoch;
             ros::Time stamp,receipt;
             uint64_t revision=0;
             bool dynamic=false;
