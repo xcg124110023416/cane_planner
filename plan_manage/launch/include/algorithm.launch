@@ -26,6 +26,7 @@
     <!-- simulation param -->
     <arg name="simulation"/>
     <arg name="mpc_timed_collision_enable" default="true"/>
+    <arg name="mpc_timed_rollout_reject" default="false"/>
     <arg name="mpc_timed_robot_radius" default="0.25"/>
     <arg name="human_response_enable" default="false"/>
     <arg name="human_reaction_delay" default="0.3"/>
@@ -82,9 +83,7 @@
     <arg name="mpc_num_samples" default="$(eval 256 if arg('planner') == 3 else 200)"/>
     <arg name="mpc_margin_cost_enable" default="false"/>
     <arg name="mpc_d_corridor_comfort" default="0.25"/>
-    <arg name="mpc_d_pedestrian_comfort" default="0.35"/>
     <arg name="mpc_w_corridor_margin" default="6.0"/>
-    <arg name="mpc_w_pedestrian_margin" default="10.0"/>
     <arg name="mpc_random_seed" default="0"/>
     <arg name="mpc_passing_mode_enable" default="false"/>
     <arg name="mpc_passing_interact_dist" default="2.8"/>
@@ -285,12 +284,11 @@
         <!-- Planner 3: CV prediction + matched-time polygon intersection (SAT).
              The circumscribed octagon encloses this COM-centered circular radius. -->
         <param if="$(eval arg('planner') == 3)" name="mpc/timed_collision_enable" value="$(arg mpc_timed_collision_enable)" type="bool"/>
+        <param if="$(eval arg('planner') == 3)" name="mpc/timed_rollout_reject" value="$(arg mpc_timed_rollout_reject)" type="bool"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/timed_robot_radius" value="$(arg mpc_timed_robot_radius)" type="double"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/margin_cost_enable" value="$(arg mpc_margin_cost_enable)" type="bool"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/d_corridor_comfort" value="$(arg mpc_d_corridor_comfort)" type="double"/>
-        <param if="$(eval arg('planner') == 3)" name="mpc/d_pedestrian_comfort" value="$(arg mpc_d_pedestrian_comfort)" type="double"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/w_corridor_margin" value="$(arg mpc_w_corridor_margin)" type="double"/>
-        <param if="$(eval arg('planner') == 3)" name="mpc/w_pedestrian_margin" value="$(arg mpc_w_pedestrian_margin)" type="double"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/passing_mode_enable" value="$(arg mpc_passing_mode_enable)" type="bool"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/passing_interact_dist" value="$(arg mpc_passing_interact_dist)" type="double"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/passing_min_winding" value="$(arg mpc_passing_min_winding)" type="double"/>
@@ -303,8 +301,6 @@
         <param name="mpc/max_al" value="0.6" type="double"/>
         <param name="mpc/min_al" value="0.05" type="double"/>
         <param name="mpc/max_aw" value="0.15" type="double"/>
-        <!-- Preserve the old planner-3 effective +/-30 degree action range. -->
-        <param name="mpc/max_api" value="$(eval 0.5235987755982988 if arg('planner') == 3 else 0.7854)" type="double"/>
         <param if="$(eval arg('planner') == 4)" name="mpc/sigma_al" value="0.10" type="double"/>
         <param if="$(eval arg('planner') == 4)" name="mpc/sigma_aw" value="0.06" type="double"/>
         <!-- Planner 3 needs broad enough exploration for turns from a cold start. -->

@@ -34,7 +34,7 @@ parser.add_argument('--margin-cost', action='store_true')
 parser.add_argument('--passing-mode', action='store_true')
 parser.add_argument('--goal-offset-y', type=float, default=0., help='Offset the preset robot goal to exercise steering')
 parser.add_argument('--mpc-seed', type=int, default=0)
-parser.add_argument('--pedestrian-comfort', type=float, default=.35)
+parser.add_argument('--corridor-comfort', type=float, default=.25)
 parser.add_argument('--trial-dir', type=Path, help='Write a new directory with paired-trial evidence')
 parser.add_argument('--capture-input', action='store_true', help='Save first bilateral and supported MPPI inputs')
 args = parser.parse_args()
@@ -88,7 +88,7 @@ round_command = ['bash', str(package/'scripts/start_pedsim_navigation.sh'),
                             'start', '--world', 'blank', '--scenario', scenario, '--fresh-scene', '--no-rviz',
                             '--pedestrian-mode', args.pedestrian_mode, '--port', str(port)]
 if args.human_response: round_command += ['--human-response', '--reaction-delay', str(args.reaction_delay)]
-round_command += ['--mpc-seed', str(args.mpc_seed), '--pedestrian-comfort', str(args.pedestrian_comfort)]
+round_command += ['--mpc-seed', str(args.mpc_seed), '--corridor-comfort', str(args.corridor_comfort)]
 if args.margin_cost: round_command += ['--margin-cost']
 if args.passing_mode: round_command += ['--passing-mode']
 process = subprocess.Popen(round_command,
@@ -139,7 +139,7 @@ try:
         from mppi_trial_record import TrialRecord
         recorder = TrialRecord(args.trial_dir, args.capture_input)
         assert recorder.config['mpc']['random_seed'] == args.mpc_seed
-        assert recorder.config['mpc']['d_pedestrian_comfort'] == args.pedestrian_comfort
+        assert recorder.config['mpc']['d_corridor_comfort'] == args.corridor_comfort
     startpub = rospy.Publisher('/initialpose', PoseWithCovarianceStamped, queue_size=1, latch=True)
     goalpub = rospy.Publisher('/move_base_simple/goal', PoseStamped, queue_size=1, latch=True)
     deadline = time.monotonic()+15
@@ -307,8 +307,8 @@ try:
         offset = 14 + 2*iterations
         label = msg.layout.dim[0].label
         if 'tail[min_sat_gap_m,sat_gap_observation_age_s]' in label:
-            if msg.data[offset] > 0.:
-                margins.append(msg.data[offset])
+            if msg.data[offset+1] >= 0.:
+                margins.append(max(0., msg.data[offset]))
             offset += 2
         if 'passing[output_mode,' in label:
             assert len(msg.data) == offset+1+5*iterations
@@ -319,7 +319,7 @@ try:
                 assert 0 <= ess <= weighted + 1e-8
                 passing_iterations.append((selected_mode, weighted, ess, positive, negative))
     if args.margin_cost:
-        assert margins, 'margin scoring reported no selected SAT margins'
+        assert margins, 'selected trajectory reported no SAT gap diagnostics'
     if args.passing_mode:
         assert passing_iterations, 'passing-mode diagnostics were not published'
     grouped_iterations = [row for row in passing_iterations if row[0] != 0]

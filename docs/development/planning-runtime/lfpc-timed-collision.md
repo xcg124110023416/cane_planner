@@ -25,8 +25,8 @@ preserve or clear both arrays together. Keep existing `int(t_sup/delta_t)` behav
 (floating .35/.07 can produce four samples). Do not assign nominal t_sup to the
 last sample or encode time in Z. Controller edges consider newly generated samples,
 subtract the incoming phase, and accumulate actual elapsed time through ancestry.
-Re-roll the selected sequence with identical point/time checks. Root time zero is
-also checked. Full-footprint mode adds <=5-degree intermediate turn poses at each
+Re-roll the selected sequence with identical model times and corridor checks.
+Full-footprint mode adds <=5-degree intermediate turn poses at each
 step root, at that root model time. Keep path/yaw/time arrays together through replay
 and actual execution-age recheck. Legacy point/circle mode retains original samples.
 
@@ -34,10 +34,14 @@ and actual execution-age recheck. Legacy point/circle mode retains original samp
 
 Manager binds hulls/velocities/source age under the existing nonrecursive accepted
 observation lock, after geometry and before MPPI optimization. Freshness, original stamp,
-receipt and generation authorization remain mandatory. Immediately after that
-check, revalidate the root and ALL selected samples using the actual execution
-epoch, before admitting a step or changing the plant. Cost is bounded by selected
-path length, not the search tree. A collision invalidates the plan and publishes
+receipt and generation authorization remain mandatory. The default rollout gate
+checks corridor containment. With `mpc/timed_rollout_reject=true`, rollouts
+also reject collisions at time zero and across the full prediction horizon.
+At admission, recheck the root and each sample belonging to the first support
+phase at the actual execution epoch. Full-horizon mode also rechecks the selected
+suffix. First-step admission includes its turning sweep and endpoint. The next
+step's turn is part of the suffix even when it shares the endpoint timestamp.
+A collision in the checked interval invalidates the plan and publishes
 `TIMED_EXECUTION_COLLISION`; LFPC state remains frozen, existing STOP odometry
 continues. No retry after execution rejection, deadline widening, old-prediction fallback or moving output. Periodic full global A* may supply a pending reference before MPPI; it still needs this final execution check.
 One bounded collision witness retains COM, future offset and source age at check.
@@ -94,7 +98,7 @@ pose stamps are epoch + actual future offsets, positions keep spatial Z. It is
 empty on STOP, fresh empty/disabled input, reset or arrival.
 `/mpc/timed_collision` is a dedicated world MarkerArray with DELETEALL before each
 frame, bounded lifetimes and stable timed_robot/timed_pedestrian/timed_labels
-namespaces. At most ten matched safe pairs with +seconds text; cyan-to-magenta
+namespaces. At most ten matched pairs with +seconds text; cyan-to-magenta
 encodes increasing time. STOP shows one red Rejected witness, never a stale safe
 trajectory. Invalid/empty/reset/arrival clears outputs. RViz display name is
 MPC_TimedCollision. Recorders include both topics.
@@ -106,13 +110,13 @@ whole-horizon timestamps. STOP clears the path and can show a current rejected
 execution footprint. MPC_HumanCane shows actual pose in this mode; best_traj
 remains the last MPPI prediction, not current execution authorization.
 
-`/mpc/timed_plan` independently retains the latest verified full-horizon marker
+`/mpc/timed_plan` independently retains the latest selected full-horizon marker
 snapshot (RViz MPC_TimedPlan, enabled by default). Publish it alongside the
 planning visualization, with original epoch/geometry and `Plan +seconds` labels;
 do not replace it with 20ms execution markers. It has the same bounded .6s
 lifetime. STOP/invalid/empty/reset/arrival clear this snapshot; a fresh empty or
 disabled source in the execution path clears it immediately as well. This topic
-has no execution authority and does not extend/revalidate future steps. Recorders
+can show overlap after the admitted first step with default corridor-only sampling. Recorders
 capture both planning and execution visualizations. Regress that a >1s planning
 horizon remains visible after a .02s execution tick while timed_best_path still
 contains only the checked remainder, and that expiry/empty input clears the
@@ -133,7 +137,7 @@ sampling/weighted-update replay; execution safety is independently indicated by
 plant advances. See [lfpc-mppi.md](./lfpc-mppi.md) for the optimizer contract.
 
 Tests cover SAT contact/containment/rotated separation/invalid/empty/CV;
-controller sample timing/copy/reset, crossing beyond first step, source age,
+controller sample timing/copy/reset, first-step admission with a colliding suffix, full-horizon opt-in rejection, source age,
 latency rejection and ablation; manager captured snapshot and source-age binding,
 matched future marker/path stamps and empty cleanup, execution-time STOP before
 integration with frozen odometry. Add exact LFPC endpoint equivalence, phase and

@@ -9,9 +9,8 @@
 在不改动全局 A\*、FIRI 走廊生成内核与 LFPC 步态动力学的前提下，本方案针对现有 `planner 3` 的两个核心痛点做精确升级：
 
 ### 痛点一：走廊和碰撞检查只会判“过 / 不过”，不会区分“擦边危险”与“宽敞安全”
-* **现状**：FIRI 走廊包含检查和时间同步 SAT 检查负责筛除不可行样本。两条轨迹都通过时，现有代价主要按转向、转向变化和目标距离排序，可能选中余量较小的一条。[走廊检查](../path_searching/src/mpc_controller.cpp#L280) · [时间同步检查](../path_searching/src/timed_pedestrian_collision.cpp#L70)
-* **改进一（保守几何安全裕度打分）**：
-  直接复用 FIRI 半空间的线性松弛量 $d - a^\top p$ 和 SAT 分离轴上的投影间隙，提取**无需额外查栅格地图的距离下界代理量**。在硬安全检查淘汰碰撞样本之后，对离走廊边界过近（$< d_{\text{cor}}$）或离预测行人过近（$< d_{\text{ped}}$）的可行轨迹施加平滑二次惩罚；窄通道余量不足时仅扣分而不误杀可行解，硬安全仍由原检查决定。
+* **现状**：走廊包含检查筛除质心或落脚点越界的样本。两条轨迹都通过时，原有代价按转向、转向变化和目标距离排序。
+* **改进一（走廊安全裕度）**：用整条预测中人杖凸包到走廊并集边界的最小距离，计算一次二次惩罚。执行前的行人碰撞检查沿用时间同步 SAT。
 
 ### 痛点二：迎面或横穿相遇时，“从左/后绕”和“从右/前绕”一起平均会撞向行人
 * **现状**：当行人迎面走来或横穿时，可行样本可能分别从两侧绕过。全体样本一起加权时，两侧的转向可能相互抵消，形成一条不可行的提议。当前复检会拒绝该提议，并保留已验证的可行候选。
@@ -22,8 +21,8 @@
 
 ```mermaid
 flowchart LR
-    SAMP["MPPI 采样 K=256 条转向序列"] --> HARD["原有硬约束筛除<br/>走廊包含 + 时间同步 SAT"]
-    HARD --> MARG["保守安全裕度打分<br/>走廊松弛 σ_S + SAT 间隙 δ_ped"]
+    SAMP["MPPI 采样 K=256 条转向序列"] --> HARD["候选硬筛选<br/>走廊包含，完整预测 SAT 可选"]
+    HARD --> MARG["走廊裕度打分<br/>凸包到并集边界的最小距离"]
     HARD --> MODE["主冲突行人绕行模式分类<br/>相对视线转角 → {-1, 0, +1}"]
     MARG --> SELECT{"两侧各有至少 3 条可行样本？"}
     MODE --> SELECT
@@ -41,8 +40,8 @@ flowchart LR
 
 | 符号 | 含义 | 对应源码结构 |
 | --- | --- | --- |
-| $U = (u_0, \dots, u_{N-1})$ | 未来 $N$ 个支撑相的相对转角序列，$|u_n| \le u_{\max}$ | `MpcController::ControlSequence` |
-| $X = \{(c_k, \psi_k, \tau_k)\}_{k=1}^{K_s}$ | LFPC/LIPM 随模型时间推进得到的质心位置、躯干朝向与累计样本时间，同一时刻的根部转角检查另行保留 | `MpcController::Rollout` |
+| $U = (u_0, \dots, u_{N-1})$ | 未来 $N$ 个支撑相的相对转角序列 | `MpcController::ControlSequence` |
+| $X = \{(c_k, \psi_k, \tau_k)\}_{k=1}^{K_s}$ | LFPC/LIPM 样本的质心位置、躯干朝向与累计样本时间，包含步态边界的转角采样 | `MpcController::Rollout` |
 | $C_j = \{x \in \mathbb{R}^2 : a_{j,m}^\top x \le d_{j,m}\}$ | FIRI 生成的第 $j$ 个凸多边形区域，$\|a_{j,m}\|_2 = 1$ | `ConvexCorridor::Segment` |
 | $S = \bigcup_{j=1}^M C_j$ | 当前帧认证通过的动态空间走廊并集 | `convex_corridor_segments_` |
 | $Q_k = c_k + R(\psi_k)Q_0$ | 样本时刻 $\tau_k$ 处随朝向旋转的人杖刚性凸包 | `robotFootprintAt(com, yaw)` |
@@ -50,46 +49,17 @@ flowchart LR
 
 ---
 
-### 2.2 保守几何安全裕度代价（Conservative Margin Scoring）
+### 2.2 走廊安全裕度代价
 
-#### （1）走廊单段最大松弛裕度 $\sigma_S(p)$
-由于 FIRI 每个半空间外法向满足 $\|a_{j,m}\|_2 = 1$，点 $p \in \mathbb{R}^2$ 在单段凸区域 $C_j$ 内的最小半空间松弛量为：
-
-$$
-\sigma_j(p) = \min_{m} \big(d_{j,m} - a_{j,m}^\top p\big), \qquad \sigma_S(p) = \max_{j=1,\dots,M} \sigma_j(p)
-$$
-
-**性质与适用边界说明（论文撰写须严格遵循）**：
-* **充要性与保守下界**：$p \in S \iff \sigma_S(p) \ge 0$；对任意 $p \in S$，闭球 $\overline{B}(p, \sigma_S(p)) \subseteq C_{j^*} \subseteq S$，故 $0 \le \sigma_S(p) \le \operatorname{dist}_2(p, \mathbb{R}^2 \setminus S)$。
-* **接缝处的保守性。** 自适应走廊在参考路径上回退最多 $0.25\ \mathrm{m}$ 以选取下一段的起点，实际重叠形状由凸多边形决定。若两条对齐的矩形仅沿参考方向重叠 $0.20\ \mathrm{m}$，接缝中点的 $\sigma_S(p)$ 可因单段截断面只有 $0.10\ \mathrm{m}$。$d_{\text{cor}}$ 因此是打分用的可调软阈值。实验墙距由地图占用几何和实际执行位姿独立计算。[自适应分段](../path_searching/src/convex_corridor.cpp#L579)
-
-#### （2）时间同步 SAT 分离轴裕度 $\delta_{\text{ped}}(c_k, \psi_k, \tau_k)$
-对第 $i$ 名行人与朝向 $\psi_k$ 下的人杖凸包，设双方边法向构成的单位分离轴集合为 $\mathcal{A}_i(\psi_k)$，各轴闵可夫斯基投影区间为 $[a_{\text{lo}}, a_{\text{hi}}]$。令相对投影 $\xi_a = n_a^\top c_k - (n_a^\top v_i)(\Delta t_0 + \tau_k)$，单轴分离间隙与总动态分离裕度定义为：
+构造走廊并集 $S$ 的边界 $\partial S$，去掉被相邻走廊覆盖的拼接线。对预测中的人杖凸包 $Q_k$，求它到 $\partial S$ 的欧氏距离。凸包接触或跨过边界时距离为零。每条轨迹取全部采样姿态中的最小值：
 
 $$
-g_{i,a}(c_k, \psi_k, \tau_k) = \max\big(a_{\text{lo}} - \xi_a,\; \xi_a - a_{\text{hi}}\big)
+d_{\min}(X) = \min_k \operatorname{dist}_2(Q_k,\partial S),
+\qquad
+J_{\text{margin}}(X) = w_{\text{cor}}\big[\max(0,d_{\text{cor}}-d_{\min}(X))\big]^2
 $$
 
-$$
-\delta_i(c_k, \psi_k, \tau_k) = \max_{a \in \mathcal{A}_i(\psi_k)} g_{i,a}(c_k, \psi_k, \tau_k), \qquad \delta_{\text{ped}}(c_k, \psi_k, \tau_k) = \min_{i=1,\dots,P} \delta_i(c_k, \psi_k, \tau_k)
-$$
-
-由凸多边形分离轴定理，$Q_k \cap P_i(\tau_k) = \emptyset \iff \delta_i > 0$，且分离时有 $0 < \delta_i \le \operatorname{dist}_2\big(Q_k, P_i(\tau_k)\big)$（沿投影轴的距离下界，实验评估真实人杖—行人间距时同样采用真实参考多边形独立计算）。
-
-上述边界关系按精确几何表述。运行时的走廊包含与 SAT 碰撞仍使用现有数值容差。没有行人时，$\delta_{\text{ped}}=+\infty$，动态裕度惩罚为零。
-
-#### （3）轨迹软裕度代价项
-保留全部硬安全淘汰规则不变，对可行轨迹附加截断二次裕度代价：
-
-$$
-J(U) = \sum_{n=0}^{N-1} w_s |u_n| + \sum_{n=1}^{N-1} w_\Delta |u_n - u_{n-1}| + \frac{w_g}{N} d_{\text{term}}(X) + J_{\text{margin}}(X)
-$$
-
-$$
-J_{\text{margin}}(X) = \frac{1}{K_s} \sum_{k=1}^{K_s} \Big( w_{\text{cor}} \big[\max\big(0,\, d_{\text{cor}} - \sigma_S(c_k)\big)\big]^2 + w_{\text{ped}} \big[\max\big(0,\, d_{\text{ped}} - \delta_{\text{ped}}(c_k, \psi_k, \tau_k)\big)\big]^2 \Big)
-$$
-
-$d_{\text{term}}$ 沿用现有局部目标到达逻辑。裕度代价只对时间推进的质心样本取平均，避免步态边界的同一时刻因检查了多个转角而在代价中获得更大权重。实现时将硬检查容差内通过的微小负走廊松弛按零计。支撑足点、步态边界转角和执行前碰撞复检继续走原有检查。
+总代价仍包含逐步转角、相邻转角变化和终端目标距离。裕度是软代价。默认候选的几何硬约束为质心与落脚点在走廊并集内，时间同步行人 SAT 用于首步准入和可选的全预测期硬筛选。选中轨迹仍可记录 SAT 间隙作为诊断。
 
 ---
 
@@ -139,7 +109,7 @@ $$
 选取 $m^* = \arg\min_{m \in \{+1,-1\},\, \mathcal{M}_m \ne \emptyset} \mathcal{F}(\mathcal{M}_m)$，仅在 $\mathcal{M}_{m^*}$ 内计算归一化指数权重并合成控制提议：
 
 $$
-\bar{U}_{m^*} = \operatorname{clip}_{[-u_{\max}, u_{\max}]}\!\left( \sum_{k \in \mathcal{M}_{m^*}} \frac{\exp\!\big(-(J_k - \rho_{m^*})/\lambda\big)}{\sum_{l \in \mathcal{M}_{m^*}} \exp\!\big(-(J_l - \rho_{m^*})/\lambda\big)} U^{(k)} \right)
+\bar{U}_{m^*} = \sum_{k \in \mathcal{M}_{m^*}} \frac{\exp\!\big(-(J_k - \rho_{m^*})/\lambda\big)}{\sum_{l \in \mathcal{M}_{m^*}} \exp\!\big(-(J_l - \rho_{m^*})/\lambda\big)} U^{(k)}
 $$
 
 **重演与执行前检查。** 走廊并集非凸，且 LFPC 将转向映射到轨迹时包含非线性。同组加权得到的控制提议仍须通过 `rolloutSequence` 复检。失败时沿用原有 `fallback` 逻辑，候选范围包含所有已验证的样本和提议。最终输出仍须通过 `PlannerManager` 的观测时效及执行时间原点复检。诊断分别记录用于加权的组和最终采用序列的方向，并记录组内有效样本数。

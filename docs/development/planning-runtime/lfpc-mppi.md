@@ -5,7 +5,7 @@
 `MpcController` replaces the intermediate five-angle beam controller with
 MPPI-style continuous steering optimization. Planner 4 remains separate.
 Optimize only the N relative heading increments `api`; validated nominal al/aw
-remain fixed. Keep the existing objective and effective +/-30 degree bound:
+remain fixed. The objective penalizes turn magnitude and changes between steps:
 
 ```text
 J = sum(w_steer * abs(api[n]))
@@ -21,18 +21,19 @@ old local-goal early termination, velocity optimization or planner-4 risk costs.
 
 ## Optional margin scoring
 
-When `mpc/margin_cost_enable` is true, add a mean of squared comfort-margin
-deficits over advancing COM samples. Corridor margin is the maximum of the
-individual certified regions' minimum face slacks. Pedestrian margin is the
-smallest maximum separating-axis gap across the time-aligned predicted hulls,
-using the same age and yaw as the hard SAT check. Early exits at the comfort
-threshold preserve the penalty. Boundary turn samples and support placements
-still use their existing hard checks. The score is disabled by default.
+When `mpc/margin_cost_enable` is true, take the minimum Euclidean gap between
+the predicted human-cane hull and the boundary of the corridor union over the
+rollout poses, including intermediate turns. Internal seams are removed before
+sampling. Touching or crossing the boundary gives zero clearance. Charge
+`w_corridor_margin * max(0, d_corridor_comfort - min_gap)^2` once per sequence.
+When the footprint is disabled the geometry reduces to the COM point. The
+corridor score is disabled by default. Pedestrian SAT still applies at
+admission and optionally during full-horizon rejection.
 
-Enabled `/mpc/optimization_evidence` appends
+When margin diagnostics are enabled, `/mpc/optimization_evidence` appends
 `[min_sat_gap_m,sat_gap_observation_age_s]` after both iteration cost arrays.
-The gap is from the selected replay at the planning epoch, including checked
-root poses. `-1` marks unavailable data. Measure physical clearance separately
+The gap is from the selected replay at the planning epoch, including root and
+turn poses. A value of `-1` with a valid age marks contact or overlap. Measure physical clearance separately
 from executed poses and reference geometry.
 
 ## Sampling and update
@@ -54,7 +55,7 @@ manager rejection can still prevent the optimizer's selected rollout from
 being executed.
 
 Launch defaults: N=10, K=256, iterations=2, temperature=.4, sigma_api=.35 rad,
-max_api=pi/6, seed=0. Direct C++ default N remains 6. Supported N=1..32,
+seed=0. Direct C++ default N remains 6. Supported N=1..32,
 K=1..4096, iterations=1..16; finite positive temperature, finite nonnegative
 sigma, nonnegative seed and validated fixed gait/weights are mandatory.
 Configuration failure returns invalid zero command and clears warm start.
@@ -100,7 +101,9 @@ Each iteration reserves slot 0 for the proposal and slot 1 for this cycle's
 best verified candidate, or zero steering if none. This straight anchor retains
 a simple alternative when the geometric seed turns poorly; it uses the same
 budget and receives the same checks. Remaining slots are paired
-positive/negative Gaussian perturbations around the proposal, clipped to bounds.
+positive/negative Gaussian perturbations around the proposal. Represent each
+sampled turn by the shortest equivalent angle to keep the yaw sweep within one
+half revolution.
 K<3 has no random exploration. Samples are full control sequences, not branches
 of a quantized tree. Unsafe/nonfinite rollouts have infinite cost and zero weight.
 
@@ -111,7 +114,7 @@ proposal[n] = sum(w[k] * sampled_api[k][n])
 ```
 
 All-invalid batches have all-zero weights; never assign uniform weights to
-unsafe sequences. This finite sampled, clipped update with hard rejection is
+unsafe sequences. This finite sampled update with hard rejection is
 an MPPI-style optimizer, not a certificate of strict local/global optimality.
 No penalty or safety guarantee is inferred from the Gaussian distribution.
 
@@ -121,18 +124,20 @@ One production rollout evaluator checks the support foot and every generated COM
 sample for containment in the certified spatial corridor union. They may occupy
 different regions. Do not query the static map per rollout point: FIRI owns that
 certificate, and the manager checks its selected-map revision before admission.
-Future human-cane envelopes need not fit a spatial region and are not checked
-against static cells. Their purpose in rollouts is timed pedestrian SAT at the
-actual future time and torso yaw. Current-pose hull containment and current pedestrian exclusion are certified by
-FIRI generation before MPPI, regardless of timed collision enable. Intermediate step-root turn poses
-are retained with their yaw/time for execution revalidation. Root corridor and
-timed checks remain mandatory. See [directional-footprint-corridor.md](./directional-footprint-corridor.md).
-A sequence must safely complete the horizon or reach the actual final goal
-through a fully checked step.
+FIRI certifies current-pose hull containment and current pedestrian exclusion
+before MPPI. During rollout, future human-cane envelopes provide the geometry
+for optional corridor scoring and full-horizon SAT when
+`mpc/timed_rollout_reject=true`. By default, only the corridor gate determines
+rollout geometry feasibility. Intermediate step-root turn poses retain their
+yaw and time. Admission checks the root and first step with timed SAT.
+See [lfpc-timed-collision.md](./lfpc-timed-collision.md).
+A sequence must complete the horizon under the active rollout checks, or
+terminate at the actual final goal.
 
 The weighted mean must pass the same full rollout evaluator: a mean of feasible
-controls can collide with static obstacles, cross the gap in a nonconvex union,
-or violate time-dependent collision constraints. Never execute it unchecked.
+controls can cross the gap in a nonconvex union. When full-horizon rejection is
+enabled, the reevaluation also catches time-dependent collisions. The first
+step must pass the admission check before it can be executed.
 If valid, it becomes the next proposal. Retain the lowest-cost initial feasible
 proposal / feasible weighted iterate as the optimized candidate. Separately
 retain the best verified sample or weighted iterate from this planning cycle.

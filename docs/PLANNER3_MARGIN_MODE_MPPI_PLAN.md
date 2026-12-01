@@ -39,6 +39,8 @@
 
 ## 2. 阶段 1：保守几何安全裕度打分（Margin Scoring）
 
+本节记录阶段 1 的原始实现与验证。当前裕度已改为按人杖凸包到走廊并集边界的最小间距评分，参数与行为见 [Planner 3 运行说明](development/planning-runtime/lfpc-mppi.md#optional-margin-scoring)。
+
 ### 2.1 修改文件清单
 
 1. **`path_searching/include/path_searching/convex_corridor.h` & `src/convex_corridor.cpp`**

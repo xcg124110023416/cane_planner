@@ -402,6 +402,112 @@ double ConvexCorridor::clearance(const Segment& s, const V& p) {
     }
     return minimum;
 }
+
+std::vector<C::BoundaryEdge> ConvexCorridor::unionBoundary(const std::vector<Segment>& regions) {
+    constexpr double tolerance = 1e-8;
+    std::vector<BoundaryEdge> boundary;
+    std::vector<std::pair<double, double>> covered;
+    for (const auto& region : regions) {
+        Poly polygon;
+        try {
+            // Use the same halfspaces in live plans and serialized replay.
+            polygon = vertices(region.halfspaces);
+        } catch (const Failure&) {
+            return {};
+        }
+        for (size_t i = 0; i < polygon.size(); ++i) {
+            const V a = polygon[i];
+            const V edge = polygon[(i+1)%polygon.size()] - a;
+            if (edge.squaredNorm() <= tolerance*tolerance) continue;
+            const V midpoint = a + .5*edge;
+            V outward(edge.y(), -edge.x());
+            if (outward.dot(midpoint-region.center) < 0.) outward = -outward;
+            covered.clear();
+            for (const auto& neighbor : regions) {
+                if (&neighbor == &region) continue;
+                double lo = 0., hi = 1.;
+                // Clip this edge to the neighboring region. A coincident face
+                // covers the edge only if the neighbor fills its outward side.
+                for (const auto& h : neighbor.halfspaces) {
+                    const double room = slack(h, a);
+                    const double slope = h.normal.dot(edge);
+                    const double eps = tolerance * h.normal.norm();
+                    if (std::abs(slope) <= eps) {
+                        if (room < -eps || (room <= eps && h.normal.dot(outward) > 0.)) {
+                            hi = lo;
+                            break;
+                        }
+                    } else if (slope > 0.) {
+                        hi = std::min(hi, room/slope);
+                    } else {
+                        lo = std::max(lo, room/slope);
+                    }
+                    if (lo >= hi) break;
+                }
+                if (lo < hi) covered.emplace_back(lo, hi);
+            }
+            std::sort(covered.begin(), covered.end());
+            auto append = [&](double lo, double hi) {
+                if ((hi-lo)*edge.norm() <= tolerance) return;
+                const V start = a + lo*edge;
+                const V end = a + hi*edge;
+                boundary.push_back({start, end, Eigen::AlignedBox<double, 2>(start.cwiseMin(end), start.cwiseMax(end))});
+            };
+            double uncovered = 0.;
+            for (const auto& interval : covered) {
+                append(uncovered, interval.first);
+                uncovered = std::max(uncovered, interval.second);
+            }
+            append(uncovered, 1.);
+        }
+    }
+    return boundary;
+}
+
+double ConvexCorridor::footprintClearance(const std::vector<BoundaryEdge>& boundary,
+                                         const V& position, const Polygon& relative, double cap) {
+    if (relative.empty()) return cap;
+    double best = cap*cap;
+    Eigen::AlignedBox<double, 2> bounds;
+    for (const auto& v : relative) bounds.extend(v + position);
+    auto cross = [](const V& a, const V& b) { return a.x()*b.y() - a.y()*b.x(); };
+    auto point_segment = [](const V& p, const V& a, const V& edge, double edge_squared) {
+        const V delta = p-a;
+        const double t = std::max(0., std::min(1., delta.dot(edge)/edge_squared));
+        return (delta - t*edge).squaredNorm();
+    };
+    for (const auto& segment : boundary) {
+        if (bounds.squaredExteriorDistance(segment.bounds) >= best) continue;
+        const V a = segment.a-position, b = segment.b-position, edge = b-a;
+        const double edge_squared = edge.squaredNorm();
+        if (relative.size() > 1) {
+            // The human-cane polygon is CCW. Clip to its filled interior so
+            // a crossed edge or a boundary entirely inside the hull gives zero.
+            double lo = 0., hi = 1.;
+            for (size_t i = 0; i < relative.size(); ++i) {
+                const V& v = relative[i];
+                const V side = relative[(i+1)%relative.size()]-v;
+                const double room = cross(side, a-v);
+                const double slope = cross(side, edge);
+                if (slope > 0.) lo = std::max(lo, -room/slope);
+                else if (slope < 0.) hi = std::min(hi, -room/slope);
+                else if (room < 0.) { lo = 1.; hi = 0.; }
+                if (lo > hi) break;
+            }
+            if (lo <= hi) return 0.;
+        }
+        for (size_t i = 0; i < relative.size(); ++i) {
+            const V& v = relative[i];
+            best = std::min(best, point_segment(v, a, edge, edge_squared));
+            if (relative.size() == 1) break;
+            const V side = relative[(i+1)%relative.size()]-v;
+            const double side_squared = side.squaredNorm();
+            best = std::min(best, point_segment(a, v, side, side_squared));
+            best = std::min(best, point_segment(b, v, side, side_squared));
+        }
+    }
+    return std::sqrt(best);
+}
 std::vector<Eigen::Vector2d> ConvexCorridor::referencePath(const Poly& route,size_t index,const V& root,double length) {
     if(index>=route.size() || route.size()-index<2 || !root.allFinite() || !std::isfinite(length) || length<0.)return {};
     Poly result{root};double remaining=length>0.?length:std::numeric_limits<double>::infinity();

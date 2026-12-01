@@ -187,12 +187,11 @@ def main():
     parser.add_argument('--human-response', action='store_true', help='Enable delayed human steering response (ideal execution by default)')
     parser.add_argument('--reaction-delay', type=float, help='Steering cue delay in seconds, with --human-response (default: 0.3)')
     parser.add_argument('--mpc-seed', type=int, default=0, help='Planner 3 sampling seed')
+    parser.add_argument('--timed-rollout-reject', action='store_true', help='Reject predicted pedestrian collisions across the full MPPI horizon')
     parser.add_argument('--timed-corridor-preview', action='store_true', help='Display a preview of the time-layered walking corridor')
     parser.add_argument('--margin-cost', action='store_true', help='Enable Planner 3 safety-margin scoring')
     parser.add_argument('--corridor-comfort', type=float, default=.25, help='Corridor comfort margin in meters')
-    parser.add_argument('--pedestrian-comfort', type=float, default=.35, help='Pedestrian comfort margin in meters')
     parser.add_argument('--corridor-margin-weight', type=float, default=6.)
-    parser.add_argument('--pedestrian-margin-weight', type=float, default=10.)
     parser.add_argument('--passing-mode', action='store_true', help='Group samples when each passing direction has at least three feasible samples')
     parser.add_argument('--passing-interact-dist', type=float, default=2.8, help='Passing interaction radius in meters')
     parser.add_argument('--passing-min-winding', type=float, default=.30, help='Minimum relative view rotation in radians')
@@ -210,9 +209,7 @@ def main():
     if not 0 <= args.mpc_seed <= 2147483647:
         parser.error('mpc-seed must be a nonnegative ROS integer')
     margin_config = dict(d_corridor_comfort=args.corridor_comfort,
-                         d_pedestrian_comfort=args.pedestrian_comfort,
-                         w_corridor_margin=args.corridor_margin_weight,
-                         w_pedestrian_margin=args.pedestrian_margin_weight)
+                         w_corridor_margin=args.corridor_margin_weight)
     for key, value in margin_config.items():
         if not math.isfinite(value) or value < 0:
             parser.error(key+' must be finite and nonnegative')
@@ -295,6 +292,7 @@ def main():
                      'visualize:='+str(not args.no_rviz).lower(),
                      'human_response_enable:='+str(args.human_response).lower(),
                      'human_reaction_delay:='+str(args.reaction_delay),
+                     'mpc_timed_rollout_reject:='+str(args.timed_rollout_reject).lower(),
                      'timed_corridor_preview:='+str(args.timed_corridor_preview).lower(),
                      'mpc_random_seed:='+str(args.mpc_seed), 'pedestrian_speeds:='+json.dumps(speeds)]+margin_launch_args+passing_launch_args,
                      clock_command=['/usr/bin/python3',str(package/'scripts/pedsim_monotonic_clock.py')])

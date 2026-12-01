@@ -54,7 +54,6 @@ public:
         c.cfg_.horizon_steps = 1;
         c.cfg_.nominal_al = 0.25;
         c.cfg_.nominal_aw = 0.0; // Existing obstacle fixtures assume zero lateral gait.
-        c.cfg_.max_api = 3.14159265358979323846/6.;
         c.cfg_.num_samples = 64;c.cfg_.mpc_iters = 2;
         c.rng_.seed(17);c.normal_dist_.reset();
         c.cfg_.w_goal = c.cfg_.w_steer = c.cfg_.w_dapi = 0.0;
@@ -74,6 +73,7 @@ public:
         c.cfg_.goal_arrival_threshold=.2;seed(c,0);
     }
     static void timedEnable(MpcController& c,bool value) {c.cfg_.timed_collision_enable=value;}
+    static void timedRolloutReject(MpcController& c) {c.cfg_.timed_rollout_reject=true;}
     static void passingMode(MpcController& c,bool enabled) {c.cfg_.passing_mode_enable=enabled;}
     static MpcController::PassingIteration passingGroup(const MpcController& c,
             const std::vector<double>& costs, const std::vector<int>& modes) {
@@ -90,16 +90,12 @@ public:
         }
         return c.passingMode(rollout,obstacle);
     }
-    static void marginCost(MpcController& c, bool enable, double corridor_weight=6., double pedestrian_weight=10.) {
+    static void marginCost(MpcController& c, bool enable, double corridor_weight=6.) {
         c.cfg_.margin_cost_enable=enable;
         c.cfg_.w_corridor_margin=corridor_weight;
-        c.cfg_.w_pedestrian_margin=pedestrian_weight;
-    }
-    static double corridorClearance(const MpcController& c, const Eigen::Vector2d& p, double cap, size_t& hint) {
-        return c.corridorClearance(p,cap,hint);
     }
     static void footprint(MpcController& c,bool value) {c.cfg_.footprint.enabled=value;}
-    static void angleLimit(MpcController& c,double limit) {c.cfg_.max_api=limit;}
+    static void straightSampling(MpcController& c) {c.cfg_.sigma_api=0.;}
     static void nominalWidth(MpcController& c,double width) {c.cfg_.nominal_aw=width;}
     static CollisionDetection::Ptr wideMap() {auto c=map();c->static_origin_=Eigen::Vector2d(-10,-10);c->static_map_resolution_=.025;c->static_map_inv_resolution_=40.;return c;}
     static void suffixCost(MpcController& c) {c.cfg_.horizon_steps=10;c.cfg_.w_steer=.5;c.cfg_.w_dapi=.7;c.cfg_.w_goal=10.;c.cfg_.goal_arrival_threshold=.2;}
@@ -221,7 +217,7 @@ static ConvexCorridor::Segment box(double xmin = -1.0, double xmax = 1.0,
 }
 TEST(FootprintMpcRuntime, FutureCaneMayLeaveSpatialCorridorWhileComRemainsInside) {
     MpcController c;StaticMpcTestAccess::configure(c);StaticMpcTestAccess::footprint(c,true);
-    StaticMpcTestAccess::angleLimit(c,0.);
+    StaticMpcTestAccess::straightSampling(c);
     const auto region=box(-1,.85);
     c.setCollision(StaticMpcTestAccess::map());c.setConvexCorridor({region});
     auto model=StaticMpcTestAccess::model();c.plan(model,Eigen::Vector3d(2,0,0));
@@ -235,7 +231,7 @@ TEST(FootprintMpcRuntime, FutureCaneMayLeaveSpatialCorridorWhileComRemainsInside
 }
 TEST(FootprintMpcRuntime, CaneOnlyTimedCollisionAndExecutionAge) {
     MpcController c;StaticMpcTestAccess::configure(c);StaticMpcTestAccess::footprint(c,true);
-    StaticMpcTestAccess::angleLimit(c,0.);c.setCollision(StaticMpcTestAccess::map());c.setConvexCorridor({box()});
+    StaticMpcTestAccess::straightSampling(c);c.setCollision(StaticMpcTestAccess::map());c.setConvexCorridor({box()});
     const TimedPedestrianCollision::Polygon obstacle{{.7,.49},{.74,.49},{.74,.53},{.7,.53}};
     ASSERT_TRUE(c.setTimedPedestrians({{obstacle,Eigen::Vector2d(0,-1)}},0.));
     c.plan(StaticMpcTestAccess::model(),Eigen::Vector3d(2,0,0));ASSERT_TRUE(c.lastPlanValid());
@@ -308,7 +304,7 @@ TEST(StaticMpcRuntime, CertifiedCorridorDoesNotRequirePointMapQueries)
 
 TEST(StaticMpcRuntime, FootMustBelongToCorridorUnionEvenWhenMapIsFree)
 {
-    MpcController c;StaticMpcTestAccess::configure(c);StaticMpcTestAccess::angleLimit(c,0.);
+    MpcController c;StaticMpcTestAccess::configure(c);StaticMpcTestAccess::straightSampling(c);
     c.setCollision(StaticMpcTestAccess::map());c.setConvexCorridor({box(-.2,1.)});
     const auto model=StaticMpcTestAccess::model();
     c.plan(model,Eigen::Vector3d(2,0,0));
@@ -384,7 +380,6 @@ TEST(StaticMpcRuntime, ContinuousOptimizationImprovesCostAndReplaysFullState)
     LFPC replay;replay.copyState(*model);std::vector<Eigen::Vector3d> path;
     for(size_t i=0;i<controls.size();++i) {
         const double action=controls[i];
-        EXPECT_LE(std::abs(action),3.14159265358979323846/6.);
         replay.SetCtrlParams(Eigen::Vector3d(command.x(),command.y(),action));replay.updateOneStep();
         EXPECT_EQ(replay.getFootPosition(),footsteps[i].position);
         EXPECT_DOUBLE_EQ(replay.getNextIterState()(2),footsteps[i].yaw);
@@ -404,7 +399,7 @@ TEST(StaticMpcRuntime, NominalFootWidthUsesModelPlacementsAndPhysicalLeftRight)
     for(double yaw:{0.,.7,-1.2}) {
         MpcController c;StaticMpcTestAccess::configure(c);StaticMpcTestAccess::horizon(c,10);
         StaticMpcTestAccess::nominalWidth(c,MpcController::Config().nominal_aw);
-        StaticMpcTestAccess::angleLimit(c,0.);
+        StaticMpcTestAccess::straightSampling(c);
         c.setCollision(StaticMpcTestAccess::wideMap());c.setConvexCorridor({box(-9,9,-9,9)});
         auto model=StaticMpcTestAccess::model();
         model->reset(Eigen::Vector3d(0,0,yaw),Eigen::Vector3d::Zero(),LEFT_LEG,0);
@@ -438,6 +433,42 @@ TEST(StaticMpcRuntime, StableWeightsExcludeAllUnsafeInputs)
     EXPECT_DOUBLE_EQ(0.,w[0]);EXPECT_DOUBLE_EQ(0.,w[3]);
     EXPECT_NEAR(1.,w[1]+w[2],1e-12);EXPECT_NEAR(std::exp(-1.),w[2]/w[1],1e-6);
     EXPECT_EQ(std::vector<double>({0.,0.}),StaticMpcTestAccess::weights(c,{inf,NAN}));
+}
+
+TEST(StaticMpcRuntime, LargeTurnPassesPlanningAndRetainsTimedSweep)
+{
+    MpcController controller;
+    StaticMpcTestAccess::configure(controller);
+    StaticMpcTestAccess::footprint(controller, true);
+    controller.setConvexCorridor({box(-2.,2.,-2.,2.)});
+    const auto model = StaticMpcTestAccess::model();
+    const auto samples = StaticMpcTestAccess::samples(controller, {0.}, {});
+    const double old_limit = std::acos(-1.) / 6.;
+    EXPECT_TRUE(std::any_of(samples.begin(), samples.end(),
+        [old_limit](const auto& sample) {return std::abs(sample.front()) > old_limit;}));
+
+    StaticMpcTestAccess::sampling(controller, 1, 1);
+    ASSERT_TRUE(controller.seedReference(*model, {{0.,0.},{0.,3.}}));
+    const Eigen::Vector3d goal(0.,3.,0.);
+    const auto command = controller.plan(model, goal);
+    ASSERT_TRUE(controller.lastPlanValid());
+    EXPECT_NEAR(command.z(), std::acos(-1.) / 2., 1e-12);
+    ASSERT_EQ(1u, controller.optimizationEvidence().weighted_costs.size());
+    EXPECT_TRUE(std::isfinite(controller.optimizationEvidence().weighted_costs.front()));
+
+    // At 45 degrees the cane sweeps across the box; both endpoint headings are clear.
+    const TimedPedestrianCollision::Polygon obstacle{{.45,.45},{.49,.45},{.49,.49},{.45,.49}};
+    ASSERT_TRUE(controller.setTimedPedestrians({{obstacle,Eigen::Vector2d::Zero()}},0.));
+    EXPECT_FALSE(controller.timedCollision().intersects(Eigen::Vector2d::Zero(),0.,0.));
+    EXPECT_FALSE(controller.timedCollision().intersects(Eigen::Vector2d::Zero(),0.,command.z()));
+    controller.resetWarmStart();
+    ASSERT_TRUE(controller.seedReference(*model, {{0.,0.},{0.,3.}}));
+    controller.plan(model, goal);
+    ASSERT_TRUE(controller.lastPlanValid());
+    EXPECT_FALSE(controller.revalidateTimedPath(0.));
+    EXPECT_FALSE(controller.lastPlanValid());
+    ASSERT_TRUE(controller.collisionWitness().valid);
+    EXPECT_DOUBLE_EQ(0., controller.collisionWitness().future_time);
 }
 
 TEST(StaticMpcRuntime, ColdStartRightAngleTurnFindsFullFeasibleRollout)
@@ -491,7 +522,10 @@ TEST(StaticMpcRuntime, ReferenceSeedEnablesColdTurnWithoutBypassingChecksOrChang
     const auto retained=StaticMpcTestAccess::warm(c);
     ASSERT_TRUE(c.seedReference(*model,{{0,0},{0,-3}}));EXPECT_EQ(retained,StaticMpcTestAccess::warm(c));
     ASSERT_TRUE(c.setTimedPedestrians({{{{-.1,-.1},{.1,-.1},{.1,.1},{-.1,.1}},Eigen::Vector2d::Zero()}},0.));
-    c.plan(model,Eigen::Vector3d(0,3,0));EXPECT_FALSE(c.lastPlanValid());
+    c.resetWarmStart();
+    ASSERT_TRUE(c.seedReference(*model,{{0,0},{0,1},{0,3}}));
+    c.plan(model,Eigen::Vector3d(0,3,0));ASSERT_TRUE(c.lastPlanValid());
+    EXPECT_FALSE(c.revalidateTimedPath(0.));EXPECT_FALSE(c.lastPlanValid());
     EXPECT_GT(c.getDebugMetrics().dynamic_reject_count,0);EXPECT_EQ(state,model->getState());EXPECT_EQ(position,model->getCOMPos());
 }
 
@@ -509,9 +543,9 @@ TEST(StaticMpcRuntime, InvalidSamplingConfigFailsClosed)
     }
 }
 
-TEST(StaticMpcRuntime, ActionLimitsAndNoFullContinuation)
+TEST(StaticMpcRuntime, NoFeasibleStraightContinuation)
 {
-    MpcController c;StaticMpcTestAccess::configure(c);StaticMpcTestAccess::horizon(c,4);StaticMpcTestAccess::angleLimit(c,0.);
+    MpcController c;StaticMpcTestAccess::configure(c);StaticMpcTestAccess::horizon(c,4);StaticMpcTestAccess::straightSampling(c);
     c.setCollision(StaticMpcTestAccess::map());c.setConvexCorridor({box(-.1,.2,-1,1)});
     EXPECT_TRUE(c.plan(StaticMpcTestAccess::model(),Eigen::Vector3d(3,0,0)).isZero());
     EXPECT_FALSE(c.lastPlanValid());EXPECT_EQ(0,c.getDebugMetrics().valid_trajectory_count);
@@ -645,6 +679,7 @@ TEST(PassingModeRuntime, SymmetricHeadOnGroupingAvoidsRejectedAverage) {
         StaticMpcTestAccess::horizon(*controller, 8);
         StaticMpcTestAccess::sampling(*controller, 256, 1, .35);
         controller->setConvexCorridor({box(-3.,9.,-6.,6.)});
+        StaticMpcTestAccess::timedRolloutReject(*controller);
         ASSERT_TRUE(controller->setTimedPedestrians({movingBox({1.5,0.}, {-.35,0.})},0.));
     }
     StaticMpcTestAccess::passingMode(grouped,true);
@@ -700,6 +735,7 @@ TEST(PassingModeRuntime, SingleAvailableSideKeepsOriginalWeightsAndControl) {
         StaticMpcTestAccess::horizon(*controller, 8);
         StaticMpcTestAccess::sampling(*controller, 256, 1, .35);
         controller->setConvexCorridor({box(-3.,9.,-6.,.10)});
+        StaticMpcTestAccess::timedRolloutReject(*controller);
         ASSERT_TRUE(controller->setTimedPedestrians({movingBox({1.5,0.}, {-.35,0.})},0.));
     }
     StaticMpcTestAccess::passingMode(grouped,true);
@@ -717,45 +753,58 @@ TEST(PassingModeRuntime, SingleAvailableSideKeepsOriginalWeightsAndControl) {
     EXPECT_EQ(iteration.weighted_samples,evidence.valid);
 }
 
-TEST(MarginMpcRuntime, OverlapSlackRemainsConservativeAtSeam) {
-    MpcController controller;
-    controller.setConvexCorridor({box(-1., .1), box(-.1, 1.)});
-    size_t hint=0;
-    EXPECT_DOUBLE_EQ(.10, StaticMpcTestAccess::corridorClearance(controller, {0.,0.}, .25, hint));
-    EXPECT_NEAR(.11, StaticMpcTestAccess::corridorClearance(controller, {.01,0.}, .25, hint), 1e-12);
-    EXPECT_EQ(1u, hint);
-    EXPECT_GE(StaticMpcTestAccess::corridorClearance(controller, {.5,0.}, .25, hint), .25);
+TEST(MarginMpcRuntime, FootprintClearanceUsesUnionBoundaryAndOrientation) {
+    HumanCaneFootprint::Config config;
+    config.enabled = true;
+    const auto forward = HumanCaneFootprint::relative(config, 0.);
+    const auto sideways = HumanCaneFootprint::relative(config, std::acos(-1.)/2.);
+    for (double overlap : {0., .1}) {
+        const auto boundary = ConvexCorridor::unionBoundary(
+            {box(-2., overlap, -.5, .5), box(-overlap, 2., -.5, .5)});
+        ASSERT_FALSE(boundary.empty());
+        EXPECT_NEAR(.22, ConvexCorridor::footprintClearance(boundary, {0.,0.}, forward, 1.), 1e-12);
+        EXPECT_DOUBLE_EQ(0., ConvexCorridor::footprintClearance(boundary, {0.,0.}, sideways, 1.));
+    }
+    const auto corner = ConvexCorridor::unionBoundary(
+        {box(-2.,2.,-2.,0.), box(-2.,0.,0.,2.)});
+    const ConvexCorridor::Polygon square{{-.1,-.1},{.1,-.1},{.1,.1},{-.1,.1}};
+    EXPECT_NEAR(std::hypot(.3,.3), ConvexCorridor::footprintClearance(corner, {-.4,-.4}, square, 1.), 1e-12);
 }
 
-TEST(MarginMpcRuntime, EachMarginMovesSelectedTrajectoryAwayFromTheNearSide) {
+TEST(MarginMpcRuntime, ChargesClosestFootprintSampleWithoutAveraging) {
+    MpcController controller;
+    StaticMpcTestAccess::configure(controller);
+    StaticMpcTestAccess::horizon(controller, 3);
+    StaticMpcTestAccess::sampling(controller, 1, 1);
+    StaticMpcTestAccess::footprint(controller, true);
+    controller.setConvexCorridor({box(-2., 5., -2., 2.)});
     const auto model = StaticMpcTestAccess::model();
-    const Eigen::Vector3d goal(2., 0., 0.);
-    for (bool use_pedestrian_margin : {false, true}) {
-        MpcController baseline, scored;
-        for (auto* controller : {&baseline, &scored}) {
-            StaticMpcTestAccess::configure(*controller);
-            controller->setConvexCorridor({box(-1., 1., -1., .15)});
-            ASSERT_TRUE(controller->setTimedPedestrians({movingBox({.08,.39}, {0.,-.02})}, .1));
-        }
-        StaticMpcTestAccess::marginCost(scored, true, use_pedestrian_margin ? 0. : 6.,
-                                       use_pedestrian_margin ? 10. : 0.);
-        baseline.plan(model, goal);
-        const auto command = scored.plan(model, goal);
-        ASSERT_TRUE(baseline.lastPlanValid());
-        ASSERT_TRUE(scored.lastPlanValid());
-        ASSERT_FALSE(scored.getBestPath().empty());
-        EXPECT_LT(scored.getBestPath().back().y(), baseline.getBestPath().back().y()-1e-4);
-        EXPECT_EQ(baseline.optimizationEvidence().valid, scored.optimizationEvidence().valid);
-        EXPECT_TRUE(std::isfinite(scored.getDebugMetrics().min_sat_gap));
-        expectExecutedPath(scored, model, command);
-    }
+    const Eigen::Vector3d goal(4.,0.,0.);
+    const auto command = controller.plan(model, goal);
+    ASSERT_TRUE(controller.lastPlanValid());
+    const double baseline_cost = controller.getDebugMetrics().executed_total_cost;
+    const double tip = HumanCaneFootprint::support(
+        HumanCaneFootprint::relative(controller.footprintConfig(), 0.), {1.,0.});
+    const double end_x = controller.getBestPath().back().x();
+
+    StaticMpcTestAccess::marginCost(controller, true);
+    controller.setConvexCorridor({box(-2., end_x + tip + .10, -2., 2.)});
+    EXPECT_EQ(command, controller.plan(model, goal));
+    ASSERT_TRUE(controller.lastPlanValid());
+    EXPECT_NEAR(baseline_cost + 6.*.15*.15, controller.getDebugMetrics().executed_total_cost, 1e-12);
+
+    // Contact with the boundary scores zero clearance while the COM and foot still fit.
+    controller.setConvexCorridor({box(-2., end_x + tip/2., -2., 2.)});
+    EXPECT_EQ(command, controller.plan(model, goal));
+    ASSERT_TRUE(controller.lastPlanValid());
+    EXPECT_NEAR(baseline_cost + 6.*.25*.25, controller.getDebugMetrics().executed_total_cost, 1e-12);
 }
 
 TEST(MarginMpcRuntime, NarrowCorridorStaysFeasibleAndInvalidWeightsAreGated) {
     const auto model = StaticMpcTestAccess::model();
     MpcController controller;
     StaticMpcTestAccess::configure(controller);
-    StaticMpcTestAccess::angleLimit(controller, 0.);
+    StaticMpcTestAccess::straightSampling(controller);
     controller.setConvexCorridor({box(-1., 1., -.15, .15)});
     const Eigen::Vector3d goal(2., 0., 0.);
     StaticMpcTestAccess::marginCost(controller, false, NAN);
@@ -782,7 +831,7 @@ TEST(TimedMpcRuntime, ActualSampleTimesAcrossStepsAndCopies) {
     model->prepareNextStep();EXPECT_TRUE(model->getStepCOMTimes().empty());
     model->reset(Eigen::Vector3d::Zero(),Eigen::Vector3d::Zero(),LEFT_LEG,0);
     MpcController c;StaticMpcTestAccess::configure(c);StaticMpcTestAccess::horizon(c,3);
-    StaticMpcTestAccess::angleLimit(c,0.);c.setCollision(StaticMpcTestAccess::wideMap());
+    StaticMpcTestAccess::straightSampling(c);c.setCollision(StaticMpcTestAccess::wideMap());
     c.setConvexCorridor({box(-9,9,-9,9)});c.plan(model,Eigen::Vector3d(5,0,0));
     ASSERT_TRUE(c.lastPlanValid());const auto& times=c.getBestTimes();
     ASSERT_EQ(phases.size()*3,times.size());ASSERT_EQ(c.getBestPath().size(),times.size());
@@ -790,23 +839,32 @@ TEST(TimedMpcRuntime, ActualSampleTimesAcrossStepsAndCopies) {
     EXPECT_EQ(3,c.optimizationEvidence().selected_steps);
 }
 
-TEST(TimedMpcRuntime, CrossingBeyondFirstStepRejectsFullContinuation) {
+TEST(TimedMpcRuntime, CrossingBeyondFirstStepOnlyRejectsWhenFullHorizonEnabled) {
     auto m=StaticMpcTestAccess::model();MpcController c;
-    StaticMpcTestAccess::configure(c);StaticMpcTestAccess::horizon(c,3);StaticMpcTestAccess::angleLimit(c,0.);
+    StaticMpcTestAccess::configure(c);StaticMpcTestAccess::horizon(c,3);StaticMpcTestAccess::straightSampling(c);
     c.setCollision(StaticMpcTestAccess::wideMap());c.setConvexCorridor({box(-9,9,-9,9)});
     const auto command=c.plan(m,Eigen::Vector3d(5,0,0));ASSERT_TRUE(c.lastPlanValid());
     const auto target=c.getBestPath().back().head<2>().eval();const double time=c.getBestTimes().back();
     m->updateOneStep();const double first_duration=m->getStepCOMTimes().back();
     m=StaticMpcTestAccess::model();
     ASSERT_TRUE(c.setTimedPedestrians({movingBox(target+Eigen::Vector2d(0,time),Eigen::Vector2d(0,-1))},0.));
+    c.plan(m,Eigen::Vector3d(5,0,0));ASSERT_TRUE(c.lastPlanValid());
+    EXPECT_EQ(0, c.getDebugMetrics().timed_collision_checks);
+    EXPECT_TRUE(c.timedCollision().intersects(target, time));
+    EXPECT_TRUE(c.revalidateTimedPath(0.));
+    EXPECT_EQ(c.getBestTimes().back(), time);
+
+    StaticMpcTestAccess::marginCost(c,true);
+    c.plan(m,Eigen::Vector3d(5,0,0));ASSERT_TRUE(c.lastPlanValid());
+    EXPECT_DOUBLE_EQ(-1., c.getDebugMetrics().min_sat_gap);
+    EXPECT_TRUE(c.revalidateTimedPath(0.));
+
+    StaticMpcTestAccess::timedRolloutReject(c);
     c.plan(m,Eigen::Vector3d(5,0,0));EXPECT_FALSE(c.lastPlanValid());
     ASSERT_TRUE(c.collisionWitness().valid);EXPECT_GT(c.collisionWitness().future_time,first_duration);
     EXPECT_GT(c.getDebugMetrics().dynamic_reject_count,0);
     EXPECT_GT(c.getDebugMetrics().timed_collision_checks,0);
     EXPECT_TRUE(c.getBestPath().empty());EXPECT_TRUE(c.getBestTimes().empty());
-    StaticMpcTestAccess::marginCost(c,true);
-    c.plan(m,Eigen::Vector3d(5,0,0));EXPECT_FALSE(c.lastPlanValid());
-    ASSERT_TRUE(c.collisionWitness().valid);EXPECT_GT(c.collisionWitness().future_time,first_duration);
     StaticMpcTestAccess::marginCost(c,false);
     // Fresh empty data clears prediction; static baseline command is unchanged.
     ASSERT_TRUE(c.setTimedPedestrians({},0.));
@@ -816,7 +874,7 @@ TEST(TimedMpcRuntime, CrossingBeyondFirstStepRejectsFullContinuation) {
 
 TEST(TimedMpcRuntime, ExecutionEpochRecheckCatchesLatencyWithoutChangingModel) {
     auto m=StaticMpcTestAccess::model();MpcController c;StaticMpcTestAccess::configure(c);
-    StaticMpcTestAccess::angleLimit(c,0.);c.setCollision(StaticMpcTestAccess::map());c.setConvexCorridor({box()});
+    StaticMpcTestAccess::straightSampling(c);c.setCollision(StaticMpcTestAccess::map());c.setConvexCorridor({box()});
     ASSERT_TRUE(c.setTimedPedestrians({movingBox(Eigen::Vector2d(0,1),Eigen::Vector2d(0,-2))},0.));
     c.plan(m,Eigen::Vector3d(2,0,0));ASSERT_TRUE(c.lastPlanValid());
     const auto pos=m->getCOMPos();const auto state=m->getState();

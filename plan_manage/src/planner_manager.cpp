@@ -2243,7 +2243,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         if(mpc_timed_collision_pub_)mpc_timed_collision_pub_.publish(markers);
         if(mpc_timed_path_pub_)mpc_timed_path_pub_.publish(path);
         // The 20ms execution display replaces timed_collision with the checked
-        // remainder of one step. Keep the last verified full plan in a separate
+        // remainder of one step. Keep the last selected full prediction in a separate
         // RViz display; STOP/invalid/empty/reset clears it instead of retaining
         // an old safe-looking prediction. This snapshot is not live execution
         // authorization and keeps its original epoch and bounded lifetime.

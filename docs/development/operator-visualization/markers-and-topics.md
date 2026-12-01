@@ -48,8 +48,9 @@ default discretization. The plant advances that phase with elapsed model time.
 Geometry/timing contract: planning-runtime/lfpc-timed-collision.md.
 
 `/mpc/timed_plan` is a separate MarkerArray, enabled as MPC_TimedPlan in both
-default RViz configurations. It retains up to ten pairs from the latest verified
-full MPPI horizon, with `Plan +seconds` labels and the original planning epoch.
+default RViz configurations. It retains up to ten pairs from the latest selected
+full MPPI horizon, with `Plan +seconds` labels and the original prediction epoch.
+The default mode checks the first step at admission. Later predicted pairs can overlap.
 Execution updates must not erase this display. This is a planning snapshot, not
 current execution authorization; do not re-stamp it as a new live prediction.
 New plans replace it; STOP/invalid/empty/reset/arrival clear it, and its markers

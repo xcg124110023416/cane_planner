@@ -90,6 +90,14 @@ public:
     static std::vector<Eigen::Vector2d> referencePath(const std::vector<Eigen::Vector2d>& route,
         size_t index,const Eigen::Vector2d& root,double length);
     using Polygon = std::vector<Eigen::Vector2d>;
+    struct BoundaryEdge {
+        Eigen::Vector2d a, b;
+        Eigen::AlignedBox<double, 2> bounds;
+    };
+    static std::vector<BoundaryEdge> unionBoundary(const std::vector<Segment>&);
+    // The pose origin is already inside the union. Contact or overlap returns zero.
+    static double footprintClearance(const std::vector<BoundaryEdge>&, const Eigen::Vector2d& position,
+                                     const Polygon& relative, double cap);
     Result buildStatic(const std::vector<Eigen::Vector2d>&, const Grid&,
                        const std::vector<Polygon>& dynamic_polygons = {}) const;
     // Adaptive mode may retain a freshly certified connected prefix when a
