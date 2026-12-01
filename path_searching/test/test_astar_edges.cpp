@@ -498,3 +498,93 @@ TEST(AstarEdges, GlobalReferenceAvoidsEveryHullAndPreservesGapBetweenPeople) {
     }
     q.obstacles.push_back(square(4,4));EXPECT_EQ(Astar::RecoveryStatus::INVALID_INPUT,evaluate().status);
 }
+
+namespace {
+Astar::GlobalReferenceQuery crossingQuery() {
+    Astar::GlobalReferenceQuery query;
+    query.grid.origin=query.lower={-3.,-3.};
+    query.upper={3.,3.};
+    query.grid.resolution=.1;
+    query.grid.width=query.grid.height=60;
+    query.grid.blocked.assign(3600,0);
+    query.allocate_num=10000;
+    query.start={-1.5,0.};
+    query.goal={1.55,0.};
+    query.obstacles={{{-.12,-1.62},{.12,-1.62},{.12,-1.38},{-.12,-1.38}}};
+    query.obstacle_velocities={{0.,1.}};
+    query.reference_speed=1.;
+    query.prediction_horizon=3.5;
+    return query;
+}
+
+Astar::RecoveryResult searchCrossing(const Astar::GlobalReferenceQuery& query) {
+    return Astar::evaluateGlobalReference(query,std::chrono::steady_clock::now()+std::chrono::seconds(2));
+}
+
+double crossingLength(const std::vector<Eigen::Vector2d>& path,const Astar::GlobalReferenceQuery& query) {
+    double distance=0.,conflict=0.;
+    const auto& velocity=query.obstacle_velocities.front();
+    for(size_t i=1;i<path.size();++i) {
+        const double length=(path[i]-path[i-1]).norm();
+        const double t0=distance/query.reference_speed;
+        distance+=length;
+        const double t1=distance/query.reference_speed;
+        if(!Astar::polygonEdgeFree(path[i-1]-velocity*t0,path[i]-velocity*t1,query.obstacles.front(),0.))
+            conflict+=length;
+    }
+    return conflict;
+}
+}
+
+TEST(AstarGlobalReference, SoftForecastAvoidsOnlySynchronizedCrossing) {
+    auto query=crossingQuery();
+    const auto baseline=searchCrossing(query);
+    ASSERT_EQ(Astar::RecoveryStatus::FOUND,baseline.status);
+    EXPECT_GE(crossingLength(baseline.path,query),.2);
+
+    query.pedestrian_weight=4.;
+    auto forecast=searchCrossing(query);
+    ASSERT_EQ(Astar::RecoveryStatus::FOUND,forecast.status);
+    EXPECT_EQ(query.goal,forecast.path.back());
+    EXPECT_DOUBLE_EQ(0.,crossingLength(forecast.path,query));
+
+    query.obstacle_velocities.front().y()=2.; // The same crossing happens before we arrive.
+    forecast=searchCrossing(query);
+    ASSERT_EQ(Astar::RecoveryStatus::FOUND,forecast.status);
+    for(const auto& p:forecast.path)EXPECT_NEAR(0.,p.y(),1e-10);
+
+    query.obstacle_velocities.front().y()=1.;
+    query.prediction_horizon=1.;
+    forecast=searchCrossing(query);
+    ASSERT_EQ(Astar::RecoveryStatus::FOUND,forecast.status);
+    EXPECT_GE(crossingLength(forecast.path,query),.2);
+}
+
+TEST(AstarGlobalReference, SoftForecastAllowsConflictWhenSpatiallyBoxedIn) {
+    auto query=crossingQuery();
+    for(int y=0;y<query.grid.height;++y)
+        if(y<28 || y>31)
+            std::fill_n(query.grid.blocked.begin()+y*query.grid.width,query.grid.width,1);
+    query.pedestrian_weight=4.;
+    const auto forecast=searchCrossing(query);
+    ASSERT_EQ(Astar::RecoveryStatus::FOUND,forecast.status);
+    EXPECT_GT(crossingLength(forecast.path,query),0.);
+}
+
+TEST(AstarGlobalReference, ForecastChargesNonLatticeGoalConnector) {
+    auto query=crossingQuery();
+    query.start={0.,0.};
+    query.goal={.145,0.};
+    query.obstacles={{{.06,-.24},{.085,-.24},{.085,-.20},{.06,-.20}}};
+    query.obstacle_velocities={{0.,3.}};
+    const auto baseline=searchCrossing(query);
+    ASSERT_EQ(Astar::RecoveryStatus::FOUND,baseline.status);
+    ASSERT_EQ(2u,baseline.path.size());
+    EXPECT_GE(crossingLength(baseline.path,query),.14);
+
+    query.pedestrian_weight=4.;
+    const auto forecast=searchCrossing(query);
+    ASSERT_EQ(Astar::RecoveryStatus::FOUND,forecast.status);
+    EXPECT_EQ(query.goal,forecast.path.back());
+    EXPECT_DOUBLE_EQ(0.,crossingLength(forecast.path,query));
+}

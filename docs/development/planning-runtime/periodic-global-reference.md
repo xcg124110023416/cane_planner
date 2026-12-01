@@ -27,9 +27,10 @@ failure. The old repairLocalReference runtime/API is removed. Legacy searchRecov
 is retained for historical tests; planner 3 does not call it.
 
 Build accepted pedestrian geometry ONCE before search, under dynObsMutex. Translate
-that exact hull by original velocity times source age at search start, only as a
-query-scoped current-occupancy overlay. Do not persist it in the map. Continue to
-use the original hull/velocity for timed MPPI and execution-age SAT. Empty fresh
+that exact hull by original velocity times source age at search start. The job
+uses it as the current-occupancy overlay and the starting hull for prediction.
+Do not persist it in the map. Continue to use the original hull/velocity for timed
+MPPI and execution-age SAT. Empty fresh
 frames and disabled source perform static global searches; missing/invalid/stale
 input cannot trigger a search or execute.
 
@@ -37,10 +38,18 @@ Search is over 2D lattice positions, from exact actual CoM to exact goal.
 The reference is a point polyline, not an oriented future human-cane sweep.
 Check its straight segments against whole occupied cells and the convex current
 pedestrian overlay via separating support intervals. Current hull containment is
-FIRI's root constraint; future pedestrian safety belongs to timed MPPI/execution.
+FIRI's root constraint. Timed MPPI and execution retain their existing checks.
 Routing margin remains existing clearance plus one search bin. Use the Euclidean
-heuristic, finite allocations and cooperative deadline; no completeness/optimality
-claim.
+heuristic, finite allocations and cooperative deadline.
+
+Periodic A* estimates time from the candidate's geometric path length and the
+nominal step length divided by LFPC step duration. The prediction horizon is the
+MPPI step count times LFPC step duration. Within that horizon, test the whole
+edge against the linearly moving pedestrian hull at matching times. A contact
+adds `astar/w_pedestrian_prediction * edge_length` once, including on the final
+goal connector. The default weight is 4, and 0 disables this cost. The search
+keeps one best cost label per cell, so different arrival times at a cell are not
+exhaustively explored.
 
 One selected static-grid snapshot, one search-scoped comfort field and cached
 point/segment certificates.
@@ -108,7 +117,7 @@ or continuous/guaranteed display rate is implied.
 Spatial ablation retains current-frame pedestrian FIRI exclusion and periodic
 search. Source/receipt max age stays .5s.
 All samples, yaw/time arrays, weighted validation and selected replay remain.
-No speed/wait actions, expanded pedestrian count, LFPC discretization changes or time A*.
+The search uses a nominal walking speed and has no wait action.
 Lightweight execution now follows elapsed model time; see the timed collision contract.
 
 ## Outputs and regressions

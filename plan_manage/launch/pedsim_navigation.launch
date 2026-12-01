@@ -5,6 +5,7 @@
   <arg name="map_pcd" default="$(find map_generator)/resource/office2_modify.pcd"/>
   <arg name="use_static_global_map" default="false"/>
   <arg name="visualize" default="true"/>
+  <arg name="astar_pedestrian_weight" default="4.0"/>
   <arg name="timed_corridor_preview" default="false"/>
   <arg name="human_response_enable" default="false"/>
   <arg name="human_reaction_delay" default="0.3"/>
@@ -32,6 +33,7 @@
     <arg name="simulation_map_pcd" value="$(arg map_pcd)"/>
     <arg name="use_static_global_map" value="$(arg use_static_global_map)"/>
     <arg name="visualize" value="$(arg visualize)"/>
+    <arg name="astar_pedestrian_weight" value="$(arg astar_pedestrian_weight)"/>
     <arg name="timed_corridor_preview" value="$(arg timed_corridor_preview)"/>
     <arg name="human_response_enable" value="$(arg human_response_enable)"/>
     <arg name="human_reaction_delay" value="$(arg human_reaction_delay)"/>

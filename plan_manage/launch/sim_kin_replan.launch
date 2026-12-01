@@ -88,6 +88,7 @@
     <!-- Planner 3: soft preference only; 1x penalty over 0.8 m additional clearance. -->
     <arg name="astar_w_clearance" default="$(eval 1.0 if arg('planner') == 3 else 0.0)"/>
     <arg name="astar_clearance_sigma" default="0.8"/>
+    <arg name="astar_pedestrian_weight" default="4.0"/>
     <arg name="publish_static_map_debug" default="true"/>
     <!-- simulation -->
     <include file="$(find plan_manage)/launch/include/simulation.launch">
@@ -183,6 +184,7 @@
         <arg name="static_known_boundary_inflation" value="$(arg static_known_boundary_inflation)"/>
         <arg name="astar_w_clearance" value="$(arg astar_w_clearance)"/>
         <arg name="astar_clearance_sigma" value="$(arg astar_clearance_sigma)"/>
+        <arg name="astar_pedestrian_weight" value="$(arg astar_pedestrian_weight)"/>
         <arg name="publish_static_map_debug" value="$(arg publish_static_map_debug)"/>
     </include>
     <!-- L1 controller -->

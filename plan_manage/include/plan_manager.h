@@ -162,6 +162,7 @@ namespace cane_planner
         uint64_t global_replan_attempts_ = 0;
         double global_replan_seconds_ = 0.;
         double global_replan_period_ = .2;
+        double astar_pedestrian_weight_ = 4.;
         ros::Time last_global_replan_, next_global_replan_;
         struct GlobalRouteResult {
             Astar::RecoveryResult search;
