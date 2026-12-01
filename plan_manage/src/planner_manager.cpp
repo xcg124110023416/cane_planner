@@ -285,6 +285,11 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             nh.param("convex_corridor/adaptive_sampling",cfg.adaptive_sampling,true);
             nh.param("convex_corridor/planning_length",corridor_planning_length_,8.);
             nh.param("manager/global_replan_period",global_replan_period_,.2);
+            nh.param("astar/w_pedestrian_prediction",astar_pedestrian_weight_,4.);
+            if(!std::isfinite(astar_pedestrian_weight_) || astar_pedestrian_weight_<0.) {
+                ROS_WARN("[Astar] Invalid pedestrian prediction weight, using 0.");
+                astar_pedestrian_weight_=0.;
+            }
             nh.param("convex_corridor/preview_length",corridor_preview_length_,20.);
             nh.param("convex_corridor/preview_enabled",corridor_preview_enabled_,true);
             nh.param("convex_corridor/preview_period",corridor_preview_period_,.2);
@@ -1451,8 +1456,18 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             return ready;
         }
         query.start=pose.head<2>();query.goal=end_pt_;
-        const auto polygons=currentPedestrianPolygonsLocked(now);
-        query.obstacles=polygons;
+        query.obstacles=currentPedestrianPolygonsLocked(now);
+        if(astar_pedestrian_weight_>0. && !query.obstacles.empty() && lfpc_model_ && mpc_controller_) {
+            const double step_time=lfpc_model_->stepDuration();
+            const int steps=mpc_controller_->horizonSteps();
+            if(step_time>0. && std::isfinite(mpc_nominal_al_) && mpc_nominal_al_>0. && steps>0 && steps<=32) {
+                query.pedestrian_weight=astar_pedestrian_weight_;
+                query.reference_speed=mpc_nominal_al_/step_time;
+                query.prediction_horizon=steps*step_time;
+                for(size_t i=0;i<query.obstacles.size();++i)
+                    query.obstacle_velocities.push_back(pedestrian_observations_[i].velocity);
+            }
+        }
         GlobalRouteResult metadata;metadata.revision=global_route_revision_;metadata.dynamic=pedestrians_enabled_;
         metadata.stamp=pedestrian_header_.stamp;metadata.receipt=pedestrian_receipt_;metadata.requested=now;
 #ifdef CANE_MANAGER_INTERLEAVING_TEST

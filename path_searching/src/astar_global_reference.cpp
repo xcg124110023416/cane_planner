@@ -56,13 +56,14 @@ public:
     }
     bool obstacleFree(const Shape& shape,const V& a,const V& b) const {
         for(size_t i=0;i<obstacles.size();++i)
-            if(!obstacleFree(shape,shape.obstacle_axes[i],obstacles[i],a,b))return false;
+            if(!obstacleFree(shape,shape.obstacle_axes[i],obstacles[i],a,b,margin))return false;
         return true;
     }
-    bool obstacleFree(const Shape& shape,const std::vector<Support>& axes,const Poly& obstacle,const V& a,const V& b) const {
+    bool obstacleFree(const Shape& shape,const std::vector<Support>& axes,const Poly& obstacle,
+                      const V& a,const V& b,double clearance) const {
         for(const auto& s:axes) {
             const double da=s.axis.dot(a),db=s.axis.dot(b);
-            if(s.lo-std::max(da,db)>margin+1e-9 || std::min(da,db)-s.hi>margin+1e-9)return true;
+            if(s.lo-std::max(da,db)>clearance+1e-9 || std::min(da,db)-s.hi>clearance+1e-9)return true;
         }
         const V d=b-a;V axis(-d.y(),d.x());const double n=axis.norm();
         if(n<1e-10)return false;
@@ -71,7 +72,7 @@ public:
         for(const auto& v:shape.vertices){const double x=axis.dot(v);rlo=std::min(rlo,x);rhi=std::max(rhi,x);}
         for(const auto& v:obstacle){const double x=axis.dot(v);olo=std::min(olo,x);ohi=std::max(ohi,x);}
         const double da=axis.dot(a),db=axis.dot(b);
-        return olo-(rhi+std::max(da,db))>margin+1e-9 || rlo+std::min(da,db)-ohi>margin+1e-9;
+        return olo-(rhi+std::max(da,db))>clearance+1e-9 || rlo+std::min(da,db)-ohi>clearance+1e-9;
     }
     bool cellFree(const Shape& shape,const V& a,const V& b,const V& center) const {
         auto separated=[&](const Support& s) {
@@ -155,9 +156,16 @@ Astar::RecoveryResult Astar::evaluateGlobalReference(const GlobalReferenceQuery&
         if(status!=RecoveryStatus::FOUND)result.path.clear();
         return result;
     };
+    const bool has_forecast=q.pedestrian_weight>0. && !q.obstacle_velocities.empty();
     if(!start.allFinite() || !goal.allFinite() ||
        q.obstacles.size()>ConvexCorridor::kMaxPedestrians ||
        std::any_of(q.obstacles.begin(),q.obstacles.end(),[](const Poly& p){return !validRecoveryPolygon(p);}) ||
+       !std::isfinite(q.pedestrian_weight) || q.pedestrian_weight<0. ||
+       (has_forecast && (q.obstacle_velocities.size()!=q.obstacles.size() ||
+        !std::isfinite(q.reference_speed) || q.reference_speed<=0. ||
+        !std::isfinite(q.prediction_horizon) || q.prediction_horizon<=0. ||
+        std::any_of(q.obstacle_velocities.begin(),q.obstacle_velocities.end(),
+                    [](const V& v){return !v.allFinite();}))) ||
        allocate_num_<2 || !std::isfinite(resolution_) || resolution_<.01 ||
        !origin_.allFinite() || !map_max_2d_.allFinite() || (map_max_2d_.array()<=origin_.array()).any() ||
        !std::isfinite(corridor_edge_clearance_) || corridor_edge_clearance_<0 ||
@@ -166,8 +174,9 @@ Astar::RecoveryResult Astar::evaluateGlobalReference(const GlobalReferenceQuery&
        q.grid.width<=0 || q.grid.height<=0 || int64_t(q.grid.width)*q.grid.height>1000000 ||
        q.grid.blocked.size()!=size_t(q.grid.width)*q.grid.height)
         return finish(RecoveryStatus::INVALID_INPUT);
-    // A spatial point reference; the current human-cane hull belongs to FIRI's
-    // root constraint, and future hulls belong to timed pedestrian checks.
+    const bool predict=has_forecast && std::any_of(q.obstacle_velocities.begin(),q.obstacle_velocities.end(),
+                                                  [](const V& v){return !v.isZero(0.);});
+    // Search a point reference. Future pedestrian hulls affect ranking only.
     GlobalGeometry geometry;geometry.local={V::Zero()};
     geometry.obstacles=q.obstacles;geometry.deadline=deadline;
     geometry.margin=corridor_edge_clearance_+resolution_; // routing room for the point reference
@@ -192,16 +201,18 @@ Astar::RecoveryResult Astar::evaluateGlobalReference(const GlobalReferenceQuery&
     if(w_clearance_>0 && !field.build(geometry.origin,geometry.resolution,geometry.size,geometry.blocked))return finish(RecoveryStatus::NO_PATH);
     if(!geometry.edge(start,start,0.))return finish(geometry.expired()?RecoveryStatus::TIMEOUT:RecoveryStatus::NO_PATH);
 
-    struct State {Eigen::Vector2i key;V position;double g;int parent;};
-    struct Open {double f,g;int state;bool operator<(const Open& b)const{return f>b.f;}};
+    struct State {Eigen::Vector2i key;V position;double g,length;int parent;};
+    struct Open {double f;int state;bool goal;bool operator<(const Open& b)const{return f>b.f;}};
     std::vector<State> states;states.reserve(std::min(allocate_num_,100000));
     std::unordered_map<Eigen::Vector2i,int,matrix_hash<Eigen::Vector2i>> indices;
     std::priority_queue<Open> open;
-    states.push_back({{0,0},start,0.,-1});indices.emplace(states[0].key,0);
-    open.push({(goal-start).norm(),0.,0});
-    auto edge_cost=[&](const V& a,const V& b) {
+    states.push_back({{0,0},start,0.,0.,-1});indices.emplace(states[0].key,0);
+    open.push({(goal-start).norm(),0,false});
+    const auto& point_shape=geometry.shape(0.);
+    auto edge_cost=[&](const State& from,const V& b,double length) {
         ++result.profile.soft_calls;const auto start=std::chrono::steady_clock::now();
-        const double length=(b-a).norm();double penalty=0.;
+        const V& a=from.position;
+        double penalty=0.;
         if(w_clearance_>0) {
             const double step=std::min(.02,std::min(.5*geometry.resolution,clearance_sigma_/16.));
             const int count=std::max(1,int(std::ceil(length/step)));
@@ -212,8 +223,27 @@ Astar::RecoveryResult Astar::evaluateGlobalReference(const GlobalReferenceQuery&
                 penalty+=t*t/count;
             }
         }
+        double pedestrian_cost=0.;
+        if(predict && length>0.) {
+            const double t0=from.length/q.reference_speed;
+            const double t1=std::min(q.prediction_horizon,t0+length/q.reference_speed);
+            if(t0<t1) {
+                const V end=a+(b-a)*std::min(1.,(t1-t0)*q.reference_speed/length);
+                for(size_t i=0;i<q.obstacle_velocities.size();++i) {
+                    const V& velocity=q.obstacle_velocities[i];
+                    if(velocity.isZero(0.) || q.obstacles[i].empty())continue;
+                    // In the pedestrian's moving frame this is a segment against
+                    // a fixed hull. The test covers times between the endpoints.
+                    if(!geometry.obstacleFree(point_shape,point_shape.obstacle_axes[i],q.obstacles[i],
+                                              a-velocity*t0,end-velocity*t1,0.)) {
+                        pedestrian_cost=q.pedestrian_weight*length;
+                        break;
+                    }
+                }
+            }
+        }
         result.profile.soft_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
-        return length*(1.+w_clearance_*penalty);
+        return length*(1.+w_clearance_*penalty)+pedestrian_cost;
     };
     auto transition=[&](const State& s,const V& p) {
         ++result.profile.hard_calls;const auto start=std::chrono::steady_clock::now();
@@ -222,12 +252,16 @@ Astar::RecoveryResult Astar::evaluateGlobalReference(const GlobalReferenceQuery&
     };
     int reached=-1;
     while(!open.empty() && !geometry.expired()) {
-        const auto top=open.top();open.pop();const State current=states[top.state];
-        if(top.g!=current.g)continue;
+        const auto top=open.top();open.pop();
+        if(top.goal) {reached=top.state;break;}
+        const State current=states[top.state];
+        if(indices.at(current.key)!=top.state)continue;
         ++result.profile.expanded;
-        const V connector=goal-current.position;
-        if(connector.norm()<=1.5*resolution_) {
-            if(transition(current,goal)) {reached=top.state;break;}
+        const double goal_length=(goal-current.position).norm();
+        if(goal_length<=1.5*resolution_ && transition(current,goal)) {
+            if(!predict || goal_length==0.) {reached=top.state;break;}
+            const double cost=current.g+edge_cost(current,goal,goal_length);
+            if(std::isfinite(cost))open.push({cost,top.state,true});
         }
         for(int direction=0;direction<8;++direction) {
             static const std::array<Eigen::Vector2i,8> offsets{{{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}};
@@ -235,17 +269,20 @@ Astar::RecoveryResult Astar::evaluateGlobalReference(const GlobalReferenceQuery&
             const V p=start+resolution_*cell.cast<double>();
             if((p.array()<lower.array()).any() || (p.array()>upper.array()).any())continue;
             const Eigen::Vector2i key=cell;auto known=indices.find(key);
-            const double lower_cost=current.g+(p-current.position).norm();
+            const double length=(p-current.position).norm();
+            const double lower_cost=current.g+length;
             if(known!=indices.end() && lower_cost>=states[known->second].g)continue;
             if(!transition(current,p))continue;
-            const double cost=current.g+edge_cost(current.position,p);
+            const double cost=current.g+edge_cost(current,p,length);
             if(!std::isfinite(cost) || (known!=indices.end() && cost>=states[known->second].g))continue;
-            int index;
-            if(known==indices.end()) {
-                if(states.size()>=size_t(std::max(0,allocate_num_)))return finish(RecoveryStatus::NO_PATH);
-                index=states.size();indices.emplace(key,index);states.push_back({key,p,cost,top.state});
-            } else {index=known->second;states[index].g=cost;states[index].parent=top.state;}
-            open.push({cost+(goal-p).norm(),cost,index});
+            if(states.size()>=size_t(allocate_num_))return finish(RecoveryStatus::NO_PATH);
+            const int index=states.size();
+            // Preserve old parents: a descendant's arrival time was computed
+            // using that specific path, even if its parent cell is reached again.
+            states.push_back({key,p,cost,current.length+length,top.state});
+            if(known==indices.end())indices.emplace(key,index);
+            else known->second=index;
+            open.push({cost+(goal-p).norm(),index,false});
         }
     }
     if(geometry.expired())return finish(RecoveryStatus::TIMEOUT);

@@ -71,6 +71,7 @@
     <!-- Planner 3: soft preference only; 1x penalty over 0.8 m additional clearance. -->
     <arg name="astar_w_clearance" default="$(eval 1.0 if arg('planner') == 3 else 0.0)"/>
     <arg name="astar_clearance_sigma" default="0.8"/>
+    <arg name="astar_pedestrian_weight" default="4.0"/>
     <arg name="publish_static_map_debug" default="true"/>
     <arg name="mpc_enable_cpa" default="false"/>
     <arg name="mpc_enable_stop_enforce" default="true"/>
@@ -241,6 +242,7 @@
              planner 3 adds only a soft preference, not a footprint-radius rejection. -->
         <param name="astar/w_clearance" value="$(arg astar_w_clearance)" type="double"/>
         <param name="astar/clearance_sigma" value="$(arg astar_clearance_sigma)" type="double"/>
+        <param if="$(eval arg('planner') == 3)" name="astar/w_pedestrian_prediction" value="$(arg astar_pedestrian_weight)" type="double"/>
         <param name="astar/use_static_global_map" value="$(arg use_static_global_map)" type="bool"/>
         <!-- collision set -->
         <param name="Collision/margin" value="0.0" type="double"/>

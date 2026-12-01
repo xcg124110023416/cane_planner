@@ -193,6 +193,9 @@ namespace cane_planner
       ConvexCorridor::Grid grid;
       Eigen::Vector2d lower, upper, start, goal;
       std::vector<std::vector<Eigen::Vector2d>> obstacles;
+      // Velocities in obstacle order. Polygons are already at the request epoch.
+      std::vector<Eigen::Vector2d> obstacle_velocities;
+      double pedestrian_weight=0., reference_speed=0., prediction_horizon=0.;
       double resolution=.1, clearance=.002, weight=0., sigma=.8;
       int allocate_num=0;
       double grid_seconds=0.;
