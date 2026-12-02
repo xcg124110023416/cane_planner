@@ -36,6 +36,31 @@ The gap is from the selected replay at the planning epoch, including root and
 turn poses. A value of `-1` with a valid age marks contact or overlap. Measure physical clearance separately
 from executed poses and reference geometry.
 
+## Time-layered corridor
+
+With `mpc/timed_corridor_enable=true`, each rollout must keep its COM samples
+and support feet in the spatial union of certified regions across all time
+windows. The first step also requires containment in its assigned time
+windows. A hard check at a shared time boundary requires both windows.
+Later poses within the spatial union receive a penalty only where they leave
+their assigned window. For each support phase the controller takes the largest
+COM or support-foot penalty. It sums those across the rollout and multiplies
+by `mpc/timed_corridor_violation_weight` (default `6.0`). Each penalty is the
+squared distance to the window divided by `1 + t`, with `t` in seconds.
+An empty window incurs the equivalent of a one-metre violation. On shared
+time boundaries the larger distance applies.
+
+The optional `mpc/timed_corridor_footprint_check` adds full-horizon hard
+containment of the human-cane hull in the assigned windows for weighted
+proposals and final replay, including fallback. The option defaults to false.
+The first window supplies the corridor for the nominal first-step execution.
+Time-layered mode skips the optional boundary margin cost.
+
+The manager builds these windows from the current transaction's accepted map
+and pedestrian observations, before MPPI. It publishes the same window set
+for RViz and uses the same prediction epoch for the selected-plan display.
+The existing spatial-only snapshot message is published in spatial mode.
+
 ## Sampling and update
 
 Optional `mpc/passing_mode_enable` groups samples in a single plan call. The

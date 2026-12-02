@@ -83,17 +83,24 @@ publish zero-twist heartbeat and STOP, and prevent clock catch-up. Fresh clear
 observations may resume the checked remainder; no midphase steering optimization
 or physical braking is claimed. Other plant adapters retain prior behavior.
 
-Current-frame FIRI excluding static cells and current pedestrians, with the actual
-current human-cane hull protected, remains mandatory.
-Only the COM reference is covered ahead; no predicted human-cane sweep is protected. The current corridor is not a space-time corridor: do not borrow currently
-occupied pedestrian space merely because prediction says it will be vacated. Waiting/speed actions are not added. This certifies only sampled configured rigid-envelope poses
+Default FIRI excludes static cells and current pedestrians, with the actual
+current human-cane hull protected. The optional `mpc/timed_corridor_enable` mode
+uses FIRI regions certified against the swept pedestrian occupancy of each
+window and retains the same execution-age SAT check. Candidate and output rollouts
+require the COM and support feet to stay in the spatial union of all windows.
+The first step must also be in its assigned windows. Later window violations
+incur a time-discounted distance cost. When enabled,
+`mpc/timed_corridor_footprint_check` adds full-horizon hull containment for
+weighted proposals and final replay. Waiting/speed
+actions are not added. This certifies only sampled configured rigid-envelope poses
 under CV; no continuous swept LIPM, acceleration/turning uncertainty or physical
 braking claim. Lightweight motion now follows model time within callback jitter;
 stalls/STOP slow or freeze that motion rather than skipping unchecked phases.
 
 ## Outputs and regressions
 
-`/mpc/timed_best_path` is nav_msgs/Path in world. Header stamp is execution epoch;
+`/mpc/timed_best_path` is nav_msgs/Path in world. The initial header stamp is the
+execution epoch in the default mode, or the shared prediction epoch in time-layered mode;
 pose stamps are epoch + actual future offsets, positions keep spatial Z. It is
 empty on STOP, fresh empty/disabled input, reset or arrival.
 `/mpc/timed_collision` is a dedicated world MarkerArray with DELETEALL before each

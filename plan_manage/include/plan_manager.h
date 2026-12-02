@@ -83,6 +83,7 @@ namespace cane_planner
         double corridor_planning_length_ = 8., corridor_preview_length_ = 20.;
         bool corridor_preview_enabled_ = false;
         bool timed_corridor_preview_ = false;
+        bool mpc_timed_corridor_enabled_ = false;
         int timed_corridor_max_segments_ = 3;
         double timed_corridor_max_segment_length_ = 1.;
         double corridor_preview_period_ = .2;
@@ -99,6 +100,7 @@ namespace cane_planner
         std::future<CorridorPreview> corridor_preview_job_;
         ros::Time corridor_geometry_epoch_;
         std::vector<ConvexCorridor::Polygon> currentPedestrianPolygonsLocked(const ros::Time& epoch) const;
+        std::vector<ConvexCorridor::MovingPolygon> movingPedestrianPolygonsLocked(const ros::Time& epoch) const;
         ros::Publisher corridor_preview_pub_,human_cane_pub_;
         void updateCorridorPreviewLocked(const Eigen::Vector3d& pose,bool active_valid,
             const ros::Time& schedule_epoch = ros::Time());
@@ -398,9 +400,10 @@ namespace cane_planner
                                              const Eigen::Vector3d& current_pose,
                                              PedestrianFrameToken* used_frame = nullptr,
                                              std::vector<Eigen::Vector2d>* pending_route = nullptr,
-                                             const ros::Time& schedule_epoch = ros::Time());
+                                             const ros::Time& schedule_epoch = ros::Time(),
+                                             ConvexCorridor::TimeLayers* timed = nullptr);
         void publishConvexCorridorLocked(const ConvexCorridor::Result& result);
-        void publishTimedCollisionLocked(const ros::Time& epoch, bool show_plan);
+        void publishTimedCollisionLocked(const ros::Time& epoch, bool show_plan, double observation_age = -1.);
         void publishSelectedFootstepsLocked(const ros::Time& epoch, bool show_plan);
         const char* interactionSceneName(InteractionScene scene) const;
         const char* interactionModeName(InteractionMode mode) const;

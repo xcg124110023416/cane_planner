@@ -90,7 +90,7 @@ RViz **MPC_HumanResponse** 的黄色箭头表示最新引导方向，蓝色箭�
 - `use_pedestrians:=false` 为静态模式；启用后要求持续收到有效观测。
 - 当前 planner 3 支持每帧 **零至五个行人**。新鲜空帧有效；超过五个行人、数组不匹配、非有限数值、无效时间戳或缺失 TF 均视为输入无效。
 - 规划坐标系为 `world`。外部观测按原始时间戳变换；默认最大观测与接收时效均为 **0.5 s**，计算结束、执行前仍需检查。
-- 行人约束使用 **LFPC 时间同步凸包碰撞检查**，当前帧动态空间走廊仍为必需约束。未来凸包按观测速度匀速平移。后台 A* 的预测软代价用于路线排序，实时执行仍由 LFPC 检查。历史时空走廊与多速度区间鲁棒设计没有接入。
+- 行人约束使用 **LFPC 时间同步凸包碰撞检查**，默认使用当前帧动态空间走廊。未来凸包按观测速度匀速平移。后台 A* 的预测软代价用于路线排序，实时执行仍由 LFPC 检查。可用 `mpc_timed_corridor_enable:=true` 启用时空走廊规划。
 - 与行人的预测碰撞默认使用随 LFPC 躯干朝向旋转的完整人杖刚性包络，保留离散姿态与中间转角检查；尚不覆盖采样间连续运动、手杖独立摆动、行人加速度或转向。有限 MPPI 采样没有找到可行序列，不等于证明不存在可行路径。
 
 ### LFPC 时间同步避障
@@ -119,6 +119,8 @@ Pᵢ = P₀ + v × [(执行时间原点 − 观测时间戳) + τᵢ]
 具体显示颜色、范围与尺寸调整见 [走廊使用说明](docs/PLANNER3_CORRIDOR_USAGE.md)。会影响停车和绕行的实现选择见 [Planner 3 行为说明](docs/PLANNER3_BEHAVIOR_NOTES.md)。
 
 `timed_corridor_preview:=true` 将 RViz 的 **MPC_CorridorPreview** 切换到时空走廊预览。它从完整 A\* 路线的当前位置向前选取最多 3 段，每段最多 1 m。完整的 MPPI 预测时长划为最多 5 层，边界对齐实际步时。默认每层两步，约 0.56 s。青色是走廊，橙色是行人在这一层扫过的范围，红色是生成失败的参考段，黄色是本轮预算内来不及生成的参考段。文字显示每层的时间段和生成成功的段数。用 RViz 的 Orbit 视角可看开上下各层。轻量仿真可调 `timed_corridor_max_segments` 和 `timed_corridor_max_segment_length`，pedsim 启动器可用 `--timed-corridor-preview`。该预览单独用于观察。[SANDO 分段依据](https://github.com/mit-acl/sando/blob/1a738df919f9abe60cee3c1afbecd72579da8f6f/src/sando/sando.cpp#L778-L795)
+
+启用 `mpc_timed_corridor_enable:=true` 后，MPPI 用各时间层有效区域的空间并集硬筛选整条轨迹的质心与落脚点。首步还须满足对应时间层。后续预测若只出了对应层，按到该层的最近距离平方加代价，越晚的越界权重越低。可用 `mpc_timed_corridor_violation_weight` 调整软代价权重，默认 `6.0`。`mpc_timed_corridor_footprint_check:=true` 可额外开启加权结果和输出轨迹的全程人杖凸包硬检查，默认关闭。执行前仍基于最新观测检查当前姿态和首步的人杖与行人凸包。RViz 展示本轮实际使用的时间层，pedsim 启动器可用 `--timed-corridor` 启用时空模式。
 
 ## 编译
 
@@ -157,7 +159,7 @@ roslaunch plan_manage sim_kin_replan.launch \
   pedestrian_scenario:=dwcg_crossing
 ```
 
-在这条命令末尾追加 `timed_corridor_preview:=true` 可查看时空走廊。
+在这条命令末尾追加 `timed_corridor_preview:=true` 可查看时空走廊。追加 `mpc_timed_corridor_enable:=true` 则将五层走廊用于局部轨迹检查，并自动显示参与规划的各层。
 
 [pedestrian_scenarios.yaml](plan_manage/config/pedestrian_scenarios.yaml) 提供 `dwcg_crossing`、`dwcg_approach`、`dwcg_stationary` 等单行人场景。上述三个场景在收到导航目标后触发；行人按配置运动或保持静止，到达配置时长后退出本次观测。
 
@@ -281,6 +283,9 @@ roslaunch plan_manage kin_replan.launch planner:=2
 | `mpc/random_seed` | `0` | 初始化随机种子；运行中不逐周期重新播种 |
 | `mpc/timed_collision_enable` | `true` | 启用 MPC 行人匀速预测几何 |
 | `mpc/timed_rollout_reject` | `false` | 开启时以全预测期 SAT 筛选轨迹；默认仅在首步执行前复检 |
+| `mpc/timed_corridor_enable` | `false` | 用各层空间并集约束全程，按首步硬约束和后续软代价使用时间层 |
+| `mpc/timed_corridor_violation_weight` | `6.0` | 后续预测的时间层越界代价权重 |
+| `mpc/timed_corridor_footprint_check` | `false` | 加权后对完整人杖凸包检查全程时间层 |
 | `human_response/enabled` | `false` | 仅轻量 planner 3：启用实际 LFPC 转向响应延迟 |
 | `human_response/reaction_delay` | `0.3` | 提示延迟秒数；生效时刻受步态边界与计算调度影响 |
 | `mpc/timed_robot_radius` | `0.25 m` | 关闭完整人杖时的质心包络半径 |

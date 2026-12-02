@@ -10,6 +10,9 @@
   <arg name="human_response_enable" default="false"/>
   <arg name="human_reaction_delay" default="0.3"/>
   <arg name="mpc_timed_rollout_reject" default="false"/>
+  <arg name="mpc_timed_corridor_enable" default="false"/>
+  <arg name="mpc_timed_corridor_footprint_check" default="false"/>
+  <arg name="mpc_timed_corridor_violation_weight" default="6.0"/>
   <arg name="mpc_margin_cost_enable" default="false"/>
   <arg name="mpc_d_corridor_comfort" default="0.25"/>
   <arg name="mpc_w_corridor_margin" default="6.0"/>
@@ -37,6 +40,9 @@
     <arg name="human_response_enable" value="$(arg human_response_enable)"/>
     <arg name="human_reaction_delay" value="$(arg human_reaction_delay)"/>
     <arg name="mpc_timed_rollout_reject" value="$(arg mpc_timed_rollout_reject)"/>
+    <arg name="mpc_timed_corridor_enable" value="$(arg mpc_timed_corridor_enable)"/>
+    <arg name="mpc_timed_corridor_footprint_check" value="$(arg mpc_timed_corridor_footprint_check)"/>
+    <arg name="mpc_timed_corridor_violation_weight" value="$(arg mpc_timed_corridor_violation_weight)"/>
     <arg name="mpc_margin_cost_enable" value="$(arg mpc_margin_cost_enable)"/>
     <arg name="mpc_d_corridor_comfort" value="$(arg mpc_d_corridor_comfort)"/>
     <arg name="mpc_w_corridor_margin" value="$(arg mpc_w_corridor_margin)"/>

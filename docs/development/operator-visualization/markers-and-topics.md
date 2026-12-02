@@ -121,6 +121,8 @@ spatial segments. Cyan outlines show certified cells. Orange outlines show the
 pedestrian swept footprints for the interval. Red lines show failed reference
 segments, and yellow lines show segments that exhausted the generation budget.
 Use the Orbit view or select one layer by namespace to inspect a single slice.
+With `mpc_timed_corridor_enable:=true`, the same display shows the layers built
+for MPPI. Its labels and `MPC_TimedPlan` share the planning epoch.
 
 Planner force diagnostics share `/mpc/convex_corridor`: cyan map repulsion,
 orange robot repulsion, blue peer repulsion, magenta total and green observed velocity. Their

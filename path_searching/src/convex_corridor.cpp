@@ -464,46 +464,81 @@ std::vector<C::BoundaryEdge> ConvexCorridor::unionBoundary(const std::vector<Seg
     return boundary;
 }
 
+namespace {
+double squaredPointSegmentDistance(const V& p, const V& start, const V& edge, double edge_squared) {
+    const V delta = p-start;
+    const double t = std::max(0., std::min(1., delta.dot(edge)/edge_squared));
+    return (delta-t*edge).squaredNorm();
+}
+
+Eigen::AlignedBox<double, 2> footprintBounds(const V& position, const Poly& relative) {
+    Eigen::AlignedBox<double, 2> bounds;
+    for (const auto& v : relative) bounds.extend(v + position);
+    return bounds;
+}
+
+bool intersectsFootprint(const Poly& relative, const V& start, const V& edge, double inset) {
+    // Clip a segment to the filled CCW polygon. A small inset distinguishes
+    // a boundary that cuts through the footprint from a tangential contact.
+    double lo = 0., hi = 1.;
+    for (size_t i = 0; i < relative.size(); ++i) {
+        const V& vertex = relative[i];
+        const V side = relative[(i+1)%relative.size()]-vertex;
+        const V delta = start-vertex;
+        double room = side.x()*delta.y() - side.y()*delta.x();
+        if (inset > 0.) room -= inset*side.norm();
+        const double slope = side.x()*edge.y() - side.y()*edge.x();
+        if (slope > 0.) lo = std::max(lo, -room/slope);
+        else if (slope < 0.) hi = std::min(hi, -room/slope);
+        else if (room < 0.) return false;
+        if (lo > hi) return false;
+    }
+    return true;
+}
+}
+
+double ConvexCorridor::squaredDistanceToBoundary(const std::vector<BoundaryEdge>& boundary, const V& p) {
+    double best = std::numeric_limits<double>::infinity();
+    for (const auto& segment : boundary) {
+        if (segment.bounds.squaredExteriorDistance(p) >= best) continue;
+        const V edge = segment.b-segment.a;
+        best = std::min(best,squaredPointSegmentDistance(p,segment.a,edge,edge.squaredNorm()));
+    }
+    return best;
+}
+
+bool ConvexCorridor::containsFootprintInUnion(const std::vector<Segment>& regions,
+    const std::vector<BoundaryEdge>& boundary, const V& position, const Polygon& relative) {
+    if (relative.size()<3 || boundary.empty() || !position.allFinite()) return false;
+    // The footprint contains its origin. From that interior point it cannot
+    // reach the exterior without an exposed union edge entering the footprint.
+    if (!std::any_of(regions.begin(),regions.end(),[&](const Segment& region){return contains(region,position,1e-8);}))
+        return false;
+    const auto bounds = footprintBounds(position,relative);
+    for (const auto& segment : boundary)
+        if (bounds.intersects(segment.bounds) &&
+            intersectsFootprint(relative,segment.a-position,segment.b-segment.a,1e-8)) return false;
+    return true;
+}
+
 double ConvexCorridor::footprintClearance(const std::vector<BoundaryEdge>& boundary,
                                          const V& position, const Polygon& relative, double cap) {
     if (relative.empty()) return cap;
     double best = cap*cap;
-    Eigen::AlignedBox<double, 2> bounds;
-    for (const auto& v : relative) bounds.extend(v + position);
-    auto cross = [](const V& a, const V& b) { return a.x()*b.y() - a.y()*b.x(); };
-    auto point_segment = [](const V& p, const V& a, const V& edge, double edge_squared) {
-        const V delta = p-a;
-        const double t = std::max(0., std::min(1., delta.dot(edge)/edge_squared));
-        return (delta - t*edge).squaredNorm();
-    };
+    const auto bounds = footprintBounds(position,relative);
     for (const auto& segment : boundary) {
         if (bounds.squaredExteriorDistance(segment.bounds) >= best) continue;
         const V a = segment.a-position, b = segment.b-position, edge = b-a;
         const double edge_squared = edge.squaredNorm();
-        if (relative.size() > 1) {
-            // The human-cane polygon is CCW. Clip to its filled interior so
-            // a crossed edge or a boundary entirely inside the hull gives zero.
-            double lo = 0., hi = 1.;
-            for (size_t i = 0; i < relative.size(); ++i) {
-                const V& v = relative[i];
-                const V side = relative[(i+1)%relative.size()]-v;
-                const double room = cross(side, a-v);
-                const double slope = cross(side, edge);
-                if (slope > 0.) lo = std::max(lo, -room/slope);
-                else if (slope < 0.) hi = std::min(hi, -room/slope);
-                else if (room < 0.) { lo = 1.; hi = 0.; }
-                if (lo > hi) break;
-            }
-            if (lo <= hi) return 0.;
-        }
+        if (relative.size() > 1 && intersectsFootprint(relative,a,edge,0.)) return 0.;
         for (size_t i = 0; i < relative.size(); ++i) {
             const V& v = relative[i];
-            best = std::min(best, point_segment(v, a, edge, edge_squared));
+            best = std::min(best, squaredPointSegmentDistance(v, a, edge, edge_squared));
             if (relative.size() == 1) break;
             const V side = relative[(i+1)%relative.size()]-v;
             const double side_squared = side.squaredNorm();
-            best = std::min(best, point_segment(a, v, side, side_squared));
-            best = std::min(best, point_segment(b, v, side, side_squared));
+            best = std::min(best, squaredPointSegmentDistance(a, v, side, side_squared));
+            best = std::min(best, squaredPointSegmentDistance(b, v, side, side_squared));
         }
     }
     return std::sqrt(best);
