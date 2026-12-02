@@ -95,6 +95,10 @@ public:
         Eigen::AlignedBox<double, 2> bounds;
     };
     static std::vector<BoundaryEdge> unionBoundary(const std::vector<Segment>&);
+    static double squaredDistanceToBoundary(const std::vector<BoundaryEdge>&, const Eigen::Vector2d&);
+    // The convex relative footprint contains the origin in its interior.
+    static bool containsFootprintInUnion(const std::vector<Segment>&, const std::vector<BoundaryEdge>&,
+                                         const Eigen::Vector2d& position, const Polygon& relative);
     // The pose origin is already inside the union. Contact or overlap returns zero.
     static double footprintClearance(const std::vector<BoundaryEdge>&, const Eigen::Vector2d& position,
                                      const Polygon& relative, double cap);

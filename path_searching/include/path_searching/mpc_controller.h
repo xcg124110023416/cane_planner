@@ -56,6 +56,8 @@ public:
 
         bool timed_collision_enable = true;
         bool timed_rollout_reject = false;
+        bool timed_corridor_footprint_check = false;
+        double timed_corridor_violation_weight = 6.;
         double timed_robot_radius = 0.25;
         HumanCaneFootprint::Config footprint;
 
@@ -129,6 +131,7 @@ public:
     bool seedReference(const LFPC& base,const std::vector<Eigen::Vector2d>& reference);
     void setCollision(const CollisionDetection::Ptr &col);
     void setConvexCorridor(const std::vector<ConvexCorridor::Segment> &segments);
+    void setTimedCorridor(const ConvexCorridor::TimeLayers& corridor);
     void clearConvexCorridor();
     bool setTimedPedestrians(const std::vector<TimedPedestrianCollision::Obstacle>& obstacles,
                              double observation_age);
@@ -175,6 +178,13 @@ private:
     CollisionDetection::Ptr collision_;
     bool has_convex_corridor_ = false;
     std::vector<ConvexCorridor::Segment> convex_corridor_segments_;
+    bool timed_corridor_active_ = false;
+    struct CorridorWindow {
+        double start, end;
+        std::vector<ConvexCorridor::Segment> regions;
+        std::vector<ConvexCorridor::BoundaryEdge> boundary;
+    };
+    std::vector<CorridorWindow> corridor_windows_;
     std::vector<ConvexCorridor::BoundaryEdge> corridor_boundary_;
 
     struct Rollout {
@@ -205,10 +215,14 @@ private:
     Rollout rolloutSequence(const LFPC& base, const ControlSequence& controls,
                             const Eigen::Vector3d& goal, const Eigen::Vector2d* final_goal,
                             double final_radius, std::vector<Footstep>* footsteps = nullptr);
+    bool timedFootprintFree(const Rollout& rollout);
     bool advance(LFPC& state, double action, std::vector<Eigen::Vector3d>& path,
-                 double& elapsed, std::vector<double>* times = nullptr, std::vector<double>* yaws = nullptr,
+                 double& elapsed, double& step_timed_penalty,
+                 std::vector<double>* times = nullptr, std::vector<double>* yaws = nullptr,
                  std::vector<Footstep>* footsteps = nullptr, double* clearance = nullptr);
-    bool spatialFree(const Eigen::Vector2d& com);
+    bool corridorFree(const Eigen::Vector2d& position, double time, double* violation = nullptr,
+                      const HumanCaneFootprint::Polygon* footprint = nullptr) const;
+    double timedCorridorPenalty(const Eigen::Vector2d& position, double time) const;
     void prepareCorridorBoundary();
     HumanCaneFootprint::Polygon relativeFootprint(double yaw) const;
     HumanCaneFootprint::Polygon footprint_local_;

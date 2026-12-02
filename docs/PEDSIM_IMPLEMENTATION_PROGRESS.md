@@ -338,3 +338,5 @@ pedsim 启动器可追加 `--margin-cost`，启动时打印启用状态和四个
 ## 时空走廊预览
 
 启动器可追加 `--timed-corridor-preview`。空场地独立模式 `crossing` 的首轮 10 层验证中，行人横穿时记录到 5 个受阻区域，随后恢复为 30 个有效区域，抽样生成耗时为 0.6–3.7 ms。改为 5 层后重跑同一场景并到达，检查了 26 帧预览，每帧覆盖完整的 2.80 s。下一步在 RViz 中对照标红的参考路段与行人扫掠范围。[预览实现与参考](PLANNER3_SANDO_MIGRATION_REVIEW.md)
+
+`--timed-corridor` 可开启 MPPI 时空走廊规划。初版分层硬约束在独立模式 `crossing` 和 `headon` 均到达。`crossing` 收到 26 帧实际规划用的五层走廊。`headon` 的首层参考段受阻时停车，恢复后到达。当前版本用各层的空间并集约束整条轨迹，首步严格检查对应层，远期越界按距离计入代价。轻量环境的两条固定行人路线均到达。下一步在 pedsim 的固定横穿和迎面场景比较停顿次数与轨迹差异。[运行约束](development/planning-runtime/lfpc-mppi.md#time-layered-corridor)

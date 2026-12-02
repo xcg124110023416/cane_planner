@@ -27,6 +27,9 @@
     <arg name="simulation"/>
     <arg name="mpc_timed_collision_enable" default="true"/>
     <arg name="mpc_timed_rollout_reject" default="false"/>
+    <arg name="mpc_timed_corridor_enable" default="false"/>
+    <arg name="mpc_timed_corridor_footprint_check" default="false"/>
+    <arg name="mpc_timed_corridor_violation_weight" default="6.0"/>
     <arg name="mpc_timed_robot_radius" default="0.25"/>
     <arg name="human_response_enable" default="false"/>
     <arg name="human_reaction_delay" default="0.3"/>
@@ -285,6 +288,9 @@
              The circumscribed octagon encloses this COM-centered circular radius. -->
         <param if="$(eval arg('planner') == 3)" name="mpc/timed_collision_enable" value="$(arg mpc_timed_collision_enable)" type="bool"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/timed_rollout_reject" value="$(arg mpc_timed_rollout_reject)" type="bool"/>
+        <param if="$(eval arg('planner') == 3)" name="mpc/timed_corridor_enable" value="$(arg mpc_timed_corridor_enable)" type="bool"/>
+        <param if="$(eval arg('planner') == 3)" name="mpc/timed_corridor_footprint_check" value="$(arg mpc_timed_corridor_footprint_check)" type="bool"/>
+        <param if="$(eval arg('planner') == 3)" name="mpc/timed_corridor_violation_weight" value="$(arg mpc_timed_corridor_violation_weight)" type="double"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/timed_robot_radius" value="$(arg mpc_timed_robot_radius)" type="double"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/margin_cost_enable" value="$(arg mpc_margin_cost_enable)" type="bool"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/d_corridor_comfort" value="$(arg mpc_d_corridor_comfort)" type="double"/>

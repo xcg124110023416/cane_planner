@@ -188,6 +188,7 @@ def main():
     parser.add_argument('--reaction-delay', type=float, help='Steering cue delay in seconds, with --human-response (default: 0.3)')
     parser.add_argument('--mpc-seed', type=int, default=0, help='Planner 3 sampling seed')
     parser.add_argument('--timed-rollout-reject', action='store_true', help='Reject predicted pedestrian collisions across the full MPPI horizon')
+    parser.add_argument('--timed-corridor', action='store_true', help='Use the time-layered walking corridor for MPPI containment and scoring')
     parser.add_argument('--timed-corridor-preview', action='store_true', help='Display a preview of the time-layered walking corridor')
     parser.add_argument('--margin-cost', action='store_true', help='Enable Planner 3 safety-margin scoring')
     parser.add_argument('--corridor-comfort', type=float, default=.25, help='Corridor comfort margin in meters')
@@ -293,6 +294,7 @@ def main():
                      'human_response_enable:='+str(args.human_response).lower(),
                      'human_reaction_delay:='+str(args.reaction_delay),
                      'mpc_timed_rollout_reject:='+str(args.timed_rollout_reject).lower(),
+                     'mpc_timed_corridor_enable:='+str(args.timed_corridor).lower(),
                      'timed_corridor_preview:='+str(args.timed_corridor_preview).lower(),
                      'mpc_random_seed:='+str(args.mpc_seed), 'pedestrian_speeds:='+json.dumps(speeds)]+margin_launch_args+passing_launch_args,
                      clock_command=['/usr/bin/python3',str(package/'scripts/pedsim_monotonic_clock.py')])

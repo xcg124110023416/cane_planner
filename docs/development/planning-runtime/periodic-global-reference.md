@@ -88,7 +88,7 @@ fallback; rejected candidates never replace the authoritative route. Invalid or
 expired observations still withhold execution. Keep STOP heartbeat, current-root
 containment, timed pedestrian envelopes, COM/foot certified-corridor-union checks and selected-map revision validation and exact goal.
 
-FIRI and preview always separate static cells and accepted current pedestrian
+Default spatial FIRI and its preview separate static cells and accepted current pedestrian
 hulls. Timed collision enable does not remove spatial pedestrian exclusion.
 Nonempty frames report CURRENT_FRAME; empty/disabled frames remain STATIC_BASE.
 New global candidates require complete active-length FIRI. For the retained
@@ -113,6 +113,13 @@ value-copy job, source/receipt expiry and route/goal revision rejection. This
 avoids launching due previews on intervening non-refresh cycles merely because
 previous search duration moved the relative launch phase. No stale job acceptance
 or continuous/guaranteed display rate is implied.
+
+In `mpc/timed_corridor_enable` mode, build time-layered FIRI on the pending or
+retained reference under the same observation lock. The first layer certifies
+the root and supplies first-step execution geometry. The selected MPPI rollout
+must fit the spatial union of all layers, with the assigned time constraints
+enforced for the first step and scored later in the horizon. RViz shows the
+exact planning layers from that transaction.
 
 Spatial ablation retains current-frame pedestrian FIRI exclusion and periodic
 search. Source/receipt max age stays .5s.

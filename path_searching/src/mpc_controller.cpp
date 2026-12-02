@@ -61,6 +61,8 @@ void MpcController::setParam(ros::NodeHandle &nh)
     nh.param("mpc/nominal_aw", cfg_.nominal_aw, 0.1);
     nh.param("mpc/timed_collision_enable", cfg_.timed_collision_enable, true);
     nh.param("mpc/timed_rollout_reject", cfg_.timed_rollout_reject, false);
+    nh.param("mpc/timed_corridor_footprint_check", cfg_.timed_corridor_footprint_check, false);
+    nh.param("mpc/timed_corridor_violation_weight", cfg_.timed_corridor_violation_weight, 6.);
     nh.param("mpc/timed_robot_radius", cfg_.timed_robot_radius, 0.25);
     nh.param("human_cane/enabled",cfg_.footprint.enabled,true);
     nh.param("human_cane/body_radius",cfg_.footprint.body_radius,.25);
@@ -187,6 +189,8 @@ void MpcController::setCollision(const CollisionDetection::Ptr &col)
 
 void MpcController::setConvexCorridor(const std::vector<ConvexCorridor::Segment> &segments)
 {
+    timed_corridor_active_ = false;
+    corridor_windows_.clear();
     convex_corridor_segments_ = segments;
     has_convex_corridor_ = !segments.empty() && std::all_of(
         segments.begin(), segments.end(), [](const ConvexCorridor::Segment &segment) {
@@ -201,10 +205,25 @@ void MpcController::setConvexCorridor(const std::vector<ConvexCorridor::Segment>
         });
 }
 
+void MpcController::setTimedCorridor(const ConvexCorridor::TimeLayers& corridor)
+{
+    timed_corridor_active_ = true;
+    corridor_windows_.clear();
+    for (const auto& layer : corridor.layers) {
+        CorridorWindow window{layer.start, layer.end, {}, {}};
+        for (const auto& cell : layer.cells)
+            if (cell.feasible) window.regions.insert(window.regions.end(), cell.segments.begin(), cell.segments.end());
+        window.boundary = ConvexCorridor::unionBoundary(window.regions);
+        corridor_windows_.push_back(std::move(window));
+    }
+}
+
 void MpcController::clearConvexCorridor()
 {
     has_convex_corridor_ = false;
     convex_corridor_segments_.clear();
+    timed_corridor_active_ = false;
+    corridor_windows_.clear();
 }
 
 // =========================================================================
@@ -309,33 +328,117 @@ HumanCaneFootprint::Polygon MpcController::relativeFootprint(double yaw) const {
     for(const auto& v:local)shape.push_back(rotation*v);
     return shape;
 }
-bool MpcController::spatialFree(const Eigen::Vector2d& p) {
-    if(!p.allFinite())return false;
-    return std::any_of(convex_corridor_segments_.begin(),convex_corridor_segments_.end(),
-        [&](const ConvexCorridor::Segment& region){return ConvexCorridor::contains(region,p,1e-6);});
+bool MpcController::corridorFree(const Eigen::Vector2d& p, double time, double* violation,
+                                 const HumanCaneFootprint::Polygon* footprint) const
+{
+    if (violation) *violation = std::numeric_limits<double>::infinity();
+    if (!p.allFinite() || !std::isfinite(time)) return false;
+    const auto in_union = [&](const std::vector<ConvexCorridor::Segment>& regions) {
+        for (const auto& region : regions)
+            if (ConvexCorridor::contains(region, p, 1e-6)) return true;
+        if (violation)
+            for (const auto& region : regions) *violation = std::min(*violation, ConvexCorridor::violation(region, p));
+        return false;
+    };
+    if (!timed_corridor_active_) return in_union(convex_corridor_segments_);
+    bool matched = false;
+    for (const auto& window : corridor_windows_) {
+        // At a shared time boundary the pose must fit both adjacent windows.
+        if (!(time >= window.start - 1e-9 && time <= window.end + 1e-9)) continue;
+        matched = true;
+        if (footprint) {
+            if (!ConvexCorridor::containsFootprintInUnion(window.regions, window.boundary, p, *footprint))
+                return false;
+        } else if (!in_union(window.regions)) return false;
+    }
+    return matched;
+}
+
+double MpcController::timedCorridorPenalty(const Eigen::Vector2d& p, double time) const
+{
+    const double infinity = std::numeric_limits<double>::infinity();
+    if (!p.allFinite() || !std::isfinite(time) || time < 0.) return infinity;
+    const auto contains = [&](const CorridorWindow& window) {
+        return std::any_of(window.regions.begin(),window.regions.end(),[&](const ConvexCorridor::Segment& region) {
+            return ConvexCorridor::contains(region,p,1e-6);
+        });
+    };
+    bool matched = false, inside_spatial_union = false;
+    double distance_squared = 0.;
+    for (const auto& window : corridor_windows_) {
+        if (!(time >= window.start - 1e-9 && time <= window.end + 1e-9)) continue;
+        matched = true;
+        if (contains(window)) {
+            inside_spatial_union = true;
+        } else {
+            // Treat an empty prediction layer like a one-metre violation.
+            const double outside = window.boundary.empty() ? 1. :
+                ConvexCorridor::squaredDistanceToBoundary(window.boundary,p);
+            distance_squared = std::max(distance_squared,outside);
+        }
+    }
+    if (!matched || (!inside_spatial_union &&
+                     !std::any_of(corridor_windows_.begin(),corridor_windows_.end(),contains))) return infinity;
+    return distance_squared/(1. + time);
+}
+
+bool MpcController::timedFootprintFree(const Rollout& rollout)
+{
+    double yaw = timed_root_yaw_;
+    auto shape = relativeFootprint(yaw);
+    const auto check_pose = [&](const Eigen::Vector2d& position, double time, double pose_yaw) {
+        if (pose_yaw != yaw) {
+            shape = relativeFootprint(pose_yaw);
+            yaw = pose_yaw;
+        }
+        if (corridorFree(position, time, nullptr, &shape)) return true;
+        ++last_debug_metrics_.convex_corridor_reject_count;
+        return false;
+    };
+    if (!check_pose(timed_root_, 0., timed_root_yaw_)) return false;
+    for (size_t i = 0; i < rollout.path.size(); ++i)
+        if (!check_pose(rollout.path[i].head<2>(), rollout.times[i], rollout.yaws[i])) return false;
+    return true;
 }
 
 void MpcController::prepareCorridorBoundary()
 {
     corridor_boundary_.clear();
-    if (cfg_.margin_cost_enable && cfg_.d_corridor_comfort > 0. && cfg_.w_corridor_margin > 0.)
+    if (!timed_corridor_active_ && cfg_.margin_cost_enable && cfg_.d_corridor_comfort > 0. && cfg_.w_corridor_margin > 0.)
         corridor_boundary_ = ConvexCorridor::unionBoundary(convex_corridor_segments_);
 }
 
 bool MpcController::advance(LFPC& state,double action,std::vector<Eigen::Vector3d>& path,
-                            double& elapsed,std::vector<double>* times,std::vector<double>* yaws,
+                            double& elapsed,double& step_timed_penalty,
+                            std::vector<double>* times,std::vector<double>* yaws,
                             std::vector<Footstep>* footsteps, double* clearance)
 {
     const size_t previous_samples = state.getStepCOMPath().size();
     const double phase_start = state.getPhaseTime();
     const double initial_yaw=state.getNextIterState()(2);
     const Eigen::Vector3d initial_com=state.getCOMPos();
+    const bool soften_time_window = timed_corridor_active_ && elapsed > 0.;
+    auto in_corridor=[&](const Eigen::Vector2d& p, double time) {
+        last_debug_metrics_.corridor_evaluated=true;
+        double violation = std::numeric_limits<double>::infinity();
+        if (soften_time_window) {
+            const double penalty = timedCorridorPenalty(p,time);
+            if (std::isfinite(penalty)) {
+                step_timed_penalty = std::max(step_timed_penalty,penalty);
+                return true;
+            }
+        } else if (corridorFree(p,time,&violation)) {
+            return true;
+        }
+        last_debug_metrics_.max_convex_corridor_violation=std::max(last_debug_metrics_.max_convex_corridor_violation,violation);
+        ++last_debug_metrics_.convex_corridor_reject_count;return false;
+    };
     if(cfg_.footprint.enabled) {
         // LFPC changes torso yaw at a step boundary. Sample the swept yaw there;
         // retain these model-time-zero poses for execution-age revalidation.
         const int rotations=std::max(1,int(std::ceil(std::abs(action)/.0872664625997165)));
         for(int i=1;i<=rotations;++i) {
-            const double yaw=initial_yaw+action*double(i)/rotations;
+            const double yaw=initial_yaw+(i==rotations ? action : action*double(i)/rotations);
             if (cfg_.timed_rollout_reject && !timedFree(initial_com.head<2>(),elapsed,timed_observation_age_,yaw)) return false;
             if (action != 0. && clearance && *clearance > 0.) {
                 *clearance = ConvexCorridor::footprintClearance(corridor_boundary_, initial_com.head<2>(),
@@ -352,27 +455,17 @@ bool MpcController::advance(LFPC& state,double action,std::vector<Eigen::Vector3
        !state.getCOMPos().allFinite()) {
         ++last_debug_metrics_.static_reject_count;return false;
     }
-    auto in_corridor=[&](const Eigen::Vector2d& p) {
-        last_debug_metrics_.corridor_evaluated=true;
-        const bool inside=spatialFree(p);
-        if(!inside) {
-            double v=std::numeric_limits<double>::infinity();
-            for(const auto& seg:convex_corridor_segments_)v=std::min(v,ConvexCorridor::violation(seg,p));
-            last_debug_metrics_.max_convex_corridor_violation=std::max(last_debug_metrics_.max_convex_corridor_violation,v);
-            ++last_debug_metrics_.convex_corridor_reject_count;return false;
-        }
-        return true;
-    };
     // Static free space is certified by FIRI once, outside the sampled rollouts.
-    // The support foot and COM may belong to different regions of the union.
-    if(!in_corridor(state.getFootPosition()))return false;
+    // Windows group whole support phases. The phase midpoint selects the
+    // window for this stationary foot even when the foot changes at a boundary.
+    if(!in_corridor(state.getFootPosition(),elapsed+.5*(phases.back()-phase_start)))return false;
     const auto walking_shape = clearance && *clearance > 0. ?
         relativeFootprint(state.getNextIterState()(2)) : HumanCaneFootprint::Polygon{};
     for(size_t i=previous_samples;i<points.size();++i) {
         const Eigen::Vector2d p=points[i].head<2>();
-        if(!in_corridor(p))return false;
         const double time=elapsed+phases[i]-phase_start;
         if (!std::isfinite(time) || time<=elapsed) return false;
+        if(!in_corridor(p,time))return false;
         if (cfg_.timed_rollout_reject && !timedFree(p,time,timed_observation_age_,state.getNextIterState()(2))) return false;
         if (clearance && *clearance > 0.)
             *clearance = ConvexCorridor::footprintClearance(corridor_boundary_, p, walking_shape, *clearance);
@@ -551,12 +644,14 @@ MpcController::Rollout MpcController::rolloutSequence(const LFPC& base,
     double clearance = cfg_.d_corridor_comfort;
     const bool score_clearance = cfg_.margin_cost_enable && cfg_.w_corridor_margin > 0. &&
                                  clearance > 0. && !corridor_boundary_.empty();
-    double elapsed=0.,motion_cost=0.,previous_action=0.;bool arrived=false;
+    double elapsed=0.,motion_cost=0.,previous_action=0.,timed_penalty=0.;bool arrived=false;
     for(size_t n=0;n<controls.size();++n) {
         const double action=controls[n];
+        double step_timed_penalty=0.;
         if(!std::isfinite(action) ||
-           !advance(state,action,result.path,elapsed,&result.times,&result.yaws,footsteps,
+           !advance(state,action,result.path,elapsed,step_timed_penalty,&result.times,&result.yaws,footsteps,
                     score_clearance ? &clearance : nullptr))return result;
+        timed_penalty += step_timed_penalty;
         if (n == 0) result.first_step_samples = result.path.size();
         motion_cost+=cfg_.w_steer*std::abs(action)+(n>0?cfg_.w_dapi*std::abs(action-previous_action):0.);
         previous_action=action;++result.steps;
@@ -567,6 +662,7 @@ MpcController::Rollout MpcController::rolloutSequence(const LFPC& base,
         if(result.terminal)break;
     }
     result.cost=motion_cost+(arrived?0.:(cfg_.w_goal/cfg_.horizon_steps)*distanceToGoal(state,goal));
+    if (timed_corridor_active_) result.cost += cfg_.timed_corridor_violation_weight*timed_penalty;
     if (score_clearance) {
         const double deficit = cfg_.d_corridor_comfort - clearance;
         result.cost += cfg_.w_corridor_margin * (deficit * deficit);
@@ -609,11 +705,17 @@ Eigen::Vector3d MpcController::plan(const LFPC::Ptr& base,const Eigen::Vector3d&
                          cfg_.passing_min_distance_change})
             config = config && std::isfinite(x) && x > 0.;
     }
-    const bool inside=base && std::isfinite(base->getNextIterState()(2)) && spatialFree(base->getCOMPos().head<2>());
-    if(!config || !timed_input_valid_ || !goal.allFinite() || !has_convex_corridor_ || !inside) {
+    if (timed_corridor_active_)
+        config = config && std::isfinite(cfg_.timed_corridor_violation_weight) && cfg_.timed_corridor_violation_weight >= 0.;
+    if(!config || !timed_input_valid_ || !goal.allFinite() || !has_convex_corridor_ ||
+       !base || !std::isfinite(base->getNextIterState()(2))) {
         publishSampleTrajectories({},Eigen::VectorXd());return finish();
     }
     timed_root_=base->getCOMPos().head<2>();timed_root_yaw_=base->getNextIterState()(2);
+    const bool timed_footprint = timed_corridor_active_ && cfg_.timed_corridor_footprint_check && cfg_.footprint.enabled;
+    if (!corridorFree(timed_root_,0.)) {
+        publishSampleTrajectories({},Eigen::VectorXd());return finish();
+    }
     if (cfg_.timed_rollout_reject && !timedFree(timed_root_,0.,timed_observation_age_,timed_root_yaw_)) {
         publishSampleTrajectories({},Eigen::VectorXd());return finish();
     }
@@ -637,9 +739,8 @@ Eigen::Vector3d MpcController::plan(const LFPC::Ptr& base,const Eigen::Vector3d&
                 costs[k]=rollout.cost;++evidence.valid;
                 if (focal) modes[k] = passingMode(rollout, *focal);
                 if(!fallback.valid || rollout.cost<fallback.cost) {fallback=rollout;fallback_controls=samples[k];}
-                // Retain the initial feasible proposal so optimization never
-                // forces a higher-cost command than a validated warm start.
-                if(iteration==0 && k==0) {optimized=rollout;optimized_controls=samples[k];}
+                // Only an already verified warm start can compete with the weighted proposal.
+                if(!timed_footprint && iteration==0 && k==0) {optimized=rollout;optimized_controls=samples[k];}
             }
             if(iteration+1==I)display_paths.push_back(std::move(rollout.path));
         }
@@ -667,7 +768,7 @@ Eigen::Vector3d MpcController::plan(const LFPC::Ptr& base,const Eigen::Vector3d&
             auto proposal=weightedUpdate(samples,weights);
             auto checked=rolloutSequence(*base,proposal,goal,final_goal,final_radius);
             ++evidence.weighted_checks;
-            if(checked.valid) {
+            if(checked.valid && (!timed_footprint || timedFootprintFree(checked))) {
                 has_weighted=true;weighted_cost=checked.cost;mean=proposal;
                 if(!optimized.valid || checked.cost<optimized.cost) {optimized=checked;optimized_controls=proposal;}
                 if(!fallback.valid || checked.cost<fallback.cost) {fallback=checked;fallback_controls=proposal;}
@@ -677,7 +778,7 @@ Eigen::Vector3d MpcController::plan(const LFPC::Ptr& base,const Eigen::Vector3d&
             }
         } else if(fallback.valid)mean=fallback_controls;
         ++evidence.iterations;
-        evidence.best_verified_costs.push_back(fallback.cost);
+        evidence.best_verified_costs.push_back(timed_footprint ? optimized.cost : fallback.cost);
         evidence.weighted_costs.push_back(weighted_cost);
     }
     last_debug_metrics_.num_samples=evidence.evaluated;
@@ -686,16 +787,21 @@ Eigen::Vector3d MpcController::plan(const LFPC::Ptr& base,const Eigen::Vector3d&
     last_debug_metrics_.candidate_inside_corridor_ratio=-1.;
     last_debug_metrics_.convex_corridor_segments=convex_corridor_segments_.size();
     last_debug_metrics_.weighted_checked=evidence.weighted_checks>0;
-    last_debug_metrics_.weighted_fallback=evidence.weighted_checks>0 && !has_weighted;
-    last_debug_metrics_.best_total_cost=fallback.cost;
+    last_debug_metrics_.best_total_cost=timed_footprint ? optimized.cost : fallback.cost;
     if(fallback.valid) {
         const auto& selected=has_weighted?optimized:fallback;
         const auto& controls=has_weighted?optimized_controls:fallback_controls;
         std::vector<Footstep> footsteps;
         auto replay=rolloutSequence(*base,controls,goal,final_goal,final_radius,&footsteps);
         evidence.reroll_valid=replay.valid && replay.cost==selected.cost && replay.steps==selected.steps &&
-                              replay.terminal==selected.terminal;
+                              replay.terminal==selected.terminal &&
+                              (!timed_footprint || timedFootprintFree(replay));
         if(evidence.reroll_valid) {
+            last_debug_metrics_.weighted_fallback=evidence.weighted_checks>0 && !has_weighted;
+            if (timed_footprint && !has_weighted) {
+                evidence.best_verified_costs.back()=replay.cost;
+                last_debug_metrics_.best_total_cost=replay.cost;
+            }
             last_plan_valid_=true;last_debug_metrics_.executed_total_cost=replay.cost;
             if (focal) evidence.output_passing_mode = passingMode(replay, *focal);
             if (cfg_.margin_cost_enable && !timed_collision_.empty()) {

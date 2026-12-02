@@ -19,6 +19,9 @@
 
     <arg name="odometry_topic" value = "/simulation_generator/odom"/>
     <arg name="mpc_timed_rollout_reject" default="false"/>
+    <arg name="mpc_timed_corridor_enable" default="false"/>
+    <arg name="mpc_timed_corridor_footprint_check" default="false"/>
+    <arg name="mpc_timed_corridor_violation_weight" default="6.0"/>
     <arg name="mpc_timed_collision_enable" default="true"/>
     <arg name="mpc_timed_robot_radius" default="0.25"/>
     <!-- Optional human steering response; ideal execution remains the default. -->
@@ -114,6 +117,9 @@
         <arg name="pedestrian_social_radius" value="$(arg pedestrian_social_radius)"/>
 
         <arg name="mpc_timed_rollout_reject" value="$(arg mpc_timed_rollout_reject)"/>
+        <arg name="mpc_timed_corridor_enable" value="$(arg mpc_timed_corridor_enable)"/>
+        <arg name="mpc_timed_corridor_footprint_check" value="$(arg mpc_timed_corridor_footprint_check)"/>
+        <arg name="mpc_timed_corridor_violation_weight" value="$(arg mpc_timed_corridor_violation_weight)"/>
         <arg name="mpc_timed_collision_enable" value="$(arg mpc_timed_collision_enable)"/>
         <arg name="mpc_timed_robot_radius" value="$(arg mpc_timed_robot_radius)"/>
         <arg name="human_response_enable" value="$(arg human_response_enable)"/>
