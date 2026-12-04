@@ -345,6 +345,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             nh.param("convex_corridor/preview_period",corridor_preview_period_,.2);
             nh.param("timed_corridor/preview",timed_corridor_preview_,false);
             nh.param("mpc/timed_corridor_enable",mpc_timed_corridor_enabled_,false);
+            nh.param("mpc/timed_goal_section_enable",mpc_timed_goal_section_enabled_,false);
             nh.param("timed_corridor/max_segments",timed_corridor_max_segments_,3);
             nh.param("timed_corridor/max_segment_length",timed_corridor_max_segment_length_,1.);
             convex_corridor_->setConfig(cfg);
@@ -3384,7 +3385,12 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                 total_firi_seconds=(std::isfinite(total_firi_seconds)?total_firi_seconds:0.)+transaction_diag_[13];
             if(convex_corridor_ && convex_corridor_result.feasible) {
                 mpc_controller_->setConvexCorridor(convex_corridor_result.segments);
-                if(mpc_timed_corridor_enabled_)mpc_controller_->setTimedCorridor(planning_preview.timed);
+                if(mpc_timed_corridor_enabled_) {
+                    mpc_controller_->setTimedCorridor(planning_preview.timed);
+                    if(mpc_timed_goal_section_enabled_)
+                        mpc_controller_->setTimedGoalSection(planning_preview.timed,
+                                                            lookahead_dist_,end_pt_,global_wp_arrival_radius_);
+                }
             } else mpc_controller_->clearConvexCorridor();
             prediction_epoch=mpc_timed_corridor_enabled_?corridor_geometry_epoch_:ros::Time::now();
             std::vector<TimedPedestrianCollision::Obstacle> timed_obstacles;

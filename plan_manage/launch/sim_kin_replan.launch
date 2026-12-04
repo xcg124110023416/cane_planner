@@ -21,6 +21,8 @@
     <arg name="mpc_timed_rollout_reject" default="false"/>
     <arg name="astar_sando_heatmap" default="false"/>
     <arg name="mpc_timed_corridor_enable" default="$(arg astar_sando_heatmap)"/>
+    <arg name="mpc_timed_goal_section_enable" default="$(arg astar_sando_heatmap)"/>
+    <arg name="mpc_timed_goal_balance_weight" default="1.0"/>
     <arg name="mpc_timed_corridor_footprint_check" default="false"/>
     <arg name="mpc_timed_corridor_violation_weight" default="6.0"/>
     <arg name="mpc_timed_collision_enable" default="true"/>
@@ -29,6 +31,7 @@
     <arg name="human_response_enable" default="false"/>
     <arg name="human_reaction_delay" default="0.3"/>
     <arg name="planner" default="2"/>  <!-- A*:1, kinodynamic:2, LFPC-MPPI:3, kinematic MPPI:4 -->
+    <arg name="mpc_lookahead_dist" default="$(eval 1.2 if arg('planner') == 3 and arg('astar_sando_heatmap') and arg('mpc_timed_corridor_enable') and arg('mpc_timed_goal_section_enable') else 3.0)"/>
     <arg name="visualize" default="true"/>
     <arg name="rviz_config" default="$(find plan_manage)/config/replan.rviz"/>
     <!-- MPC ablation switches for lightweight simulation. -->
@@ -120,6 +123,9 @@
 
         <arg name="mpc_timed_rollout_reject" value="$(arg mpc_timed_rollout_reject)"/>
         <arg name="mpc_timed_corridor_enable" value="$(arg mpc_timed_corridor_enable)"/>
+        <arg name="mpc_timed_goal_section_enable" value="$(arg mpc_timed_goal_section_enable)"/>
+        <arg name="mpc_timed_goal_balance_weight" value="$(arg mpc_timed_goal_balance_weight)"/>
+        <arg name="mpc_lookahead_dist" value="$(arg mpc_lookahead_dist)"/>
         <arg name="mpc_timed_corridor_footprint_check" value="$(arg mpc_timed_corridor_footprint_check)"/>
         <arg name="mpc_timed_corridor_violation_weight" value="$(arg mpc_timed_corridor_violation_weight)"/>
         <arg name="mpc_timed_collision_enable" value="$(arg mpc_timed_collision_enable)"/>

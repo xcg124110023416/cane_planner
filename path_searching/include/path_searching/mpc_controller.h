@@ -58,6 +58,7 @@ public:
         bool timed_rollout_reject = false;
         bool timed_corridor_footprint_check = false;
         double timed_corridor_violation_weight = 6.;
+        double timed_goal_balance_weight = 1.;
         double timed_robot_radius = 0.25;
         HumanCaneFootprint::Config footprint;
 
@@ -132,6 +133,8 @@ public:
     void setCollision(const CollisionDetection::Ptr &col);
     void setConvexCorridor(const std::vector<ConvexCorridor::Segment> &segments);
     void setTimedCorridor(const ConvexCorridor::TimeLayers& corridor);
+    void setTimedGoalSection(const ConvexCorridor::TimeLayers& corridor,
+                             double lookahead, const Eigen::Vector2d& final_goal, double final_radius);
     void clearConvexCorridor();
     bool setTimedPedestrians(const std::vector<TimedPedestrianCollision::Obstacle>& obstacles,
                              double observation_age);
@@ -186,6 +189,12 @@ private:
     };
     std::vector<CorridorWindow> corridor_windows_;
     std::vector<ConvexCorridor::BoundaryEdge> corridor_boundary_;
+    struct GoalInterval {
+        double start, end, lo, hi;
+    };
+    std::vector<GoalInterval> goal_intervals_;
+    Eigen::Vector2d goal_section_center_ = Eigen::Vector2d::Zero();
+    Eigen::Vector2d goal_section_forward_ = Eigen::Vector2d::Zero();
 
     struct Rollout {
         bool valid=false, terminal=false;
@@ -223,6 +232,11 @@ private:
     bool corridorFree(const Eigen::Vector2d& position, double time, double* violation = nullptr,
                       const HumanCaneFootprint::Polygon* footprint = nullptr) const;
     double timedCorridorPenalty(const Eigen::Vector2d& position, double time) const;
+    struct GoalSectionScore {
+        double distance = 0.;
+        double imbalance = 0.;
+    };
+    GoalSectionScore goalSectionScore(const Eigen::Vector2d& start, const Rollout& rollout) const;
     void prepareCorridorBoundary();
     HumanCaneFootprint::Polygon relativeFootprint(double yaw) const;
     HumanCaneFootprint::Polygon footprint_local_;
