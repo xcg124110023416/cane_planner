@@ -588,3 +588,35 @@ TEST(AstarGlobalReference, ForecastChargesNonLatticeGoalConnector) {
     EXPECT_EQ(query.goal,forecast.path.back());
     EXPECT_DOUBLE_EQ(0.,crossingLength(forecast.path,query));
 }
+
+TEST(AstarGlobalReference, SandoHeatRanksSpatialRoutesWithoutMatchingArrivalTimes) {
+    auto query=crossingQuery();
+    query.start.x()=-2.3;
+    query.goal.x()=2.35;
+    for(auto& vertex:query.obstacles.front())vertex.y()+=1.1;
+    query.prediction_horizon=.6;
+    query.pedestrian_weight=4.;
+    auto result=searchCrossing(query);
+    ASSERT_EQ(Astar::RecoveryStatus::FOUND,result.status);
+    for(const auto& p:result.path)EXPECT_NEAR(0.,p.y(),1e-10);
+
+    query.sando_heatmap=true;
+    result=searchCrossing(query);
+    ASSERT_EQ(Astar::RecoveryStatus::FOUND,result.status);
+    EXPECT_EQ(query.goal,result.path.back());
+    EXPECT_TRUE(std::any_of(result.path.begin(),result.path.end(),
+                            [](const Eigen::Vector2d& p){return std::abs(p.y())>.2;}));
+}
+
+TEST(AstarGlobalReference, SandoHeatAllowsHotCellsButCannotCrossOccupiedCells) {
+    auto query=crossingQuery();
+    query.sando_heatmap=true;
+    for(int y=0;y<query.grid.height;++y)
+        if(y<28 || y>31)
+            std::fill_n(query.grid.blocked.begin()+y*query.grid.width,query.grid.width,1);
+    auto result=searchCrossing(query);
+    ASSERT_EQ(Astar::RecoveryStatus::FOUND,result.status);
+    EXPECT_EQ(query.goal,result.path.back());
+    for(int y=28;y<=31;++y)query.grid.blocked[y*query.grid.width+30]=1;
+    EXPECT_EQ(Astar::RecoveryStatus::NO_PATH,searchCrossing(query).status);
+}

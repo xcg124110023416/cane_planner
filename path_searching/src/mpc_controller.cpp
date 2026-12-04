@@ -417,11 +417,10 @@ bool MpcController::advance(LFPC& state,double action,std::vector<Eigen::Vector3
     const double phase_start = state.getPhaseTime();
     const double initial_yaw=state.getNextIterState()(2);
     const Eigen::Vector3d initial_com=state.getCOMPos();
-    const bool soften_time_window = timed_corridor_active_ && elapsed > 0.;
     auto in_corridor=[&](const Eigen::Vector2d& p, double time) {
         last_debug_metrics_.corridor_evaluated=true;
         double violation = std::numeric_limits<double>::infinity();
-        if (soften_time_window) {
+        if (timed_corridor_active_) {
             const double penalty = timedCorridorPenalty(p,time);
             if (std::isfinite(penalty)) {
                 step_timed_penalty = std::max(step_timed_penalty,penalty);
@@ -713,7 +712,9 @@ Eigen::Vector3d MpcController::plan(const LFPC::Ptr& base,const Eigen::Vector3d&
     }
     timed_root_=base->getCOMPos().head<2>();timed_root_yaw_=base->getNextIterState()(2);
     const bool timed_footprint = timed_corridor_active_ && cfg_.timed_corridor_footprint_check && cfg_.footprint.enabled;
-    if (!corridorFree(timed_root_,0.)) {
+    const bool root_inside = timed_corridor_active_ ?
+        std::isfinite(timedCorridorPenalty(timed_root_,0.)) : corridorFree(timed_root_,0.);
+    if (!root_inside) {
         publishSampleTrajectories({},Eigen::VectorXd());return finish();
     }
     if (cfg_.timed_rollout_reject && !timedFree(timed_root_,0.,timed_observation_age_,timed_root_yaw_)) {

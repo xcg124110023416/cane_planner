@@ -122,6 +122,7 @@ public:
         Polygon reference;
         std::vector<TimeLayer> layers;
         double elapsed_seconds = 0.;
+        Result spatialUnion() const;
     };
     TimeLayers buildTimeLayers(const Polygon& path, const Grid&, const std::vector<MovingPolygon>&,
                                int max_segments, double max_length, int prediction_steps, double step_time) const;

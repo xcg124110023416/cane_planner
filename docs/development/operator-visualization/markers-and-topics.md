@@ -17,6 +17,11 @@ Follow the existing controller pattern in `plan_ctrl/src/L1_controller_v2.cpp`: 
 
 Planner visualization is published by `plan_manage/src/planner_manager.cpp` for paths, samples, trajectories, and foot markers. If a marker topic changes, update its RViz display and any scripts that consume it.
 
+With SANDO A* enabled, `/astar/sando_heatmap` publishes a `CUBE_LIST` marker in
+`world`. The optional **Astar_SandoHeatmap** RViz display shows the actual A* heat
+in blue, yellow and red from low to high. A search exports the grid when a
+subscriber is connected. Each frame expires after 0.6 s.
+
 ## Topic/frame checklist
 
 Before changing an operator-facing message:
@@ -117,7 +122,9 @@ With `timed_corridor_preview:=true`, MPC_CorridorPreview draws stacked
 `timed_layer_1` through `timed_layer_5` on the same topic. The layers group whole
 MPPI steps and cover its full prediction window. Labels show the
 prediction interval in seconds relative to the snapshot and the number of valid
-spatial segments. Cyan outlines show certified cells. Orange outlines show the
+spatial segments. Certified cells and time labels use the same color within
+each layer, starting with cyan, mint, periwinkle, lavender, and pink.
+Orange outlines show the
 pedestrian swept footprints for the interval. Red lines show failed reference
 segments, and yellow lines show segments that exhausted the generation budget.
 Use the Orbit view or select one layer by namespace to inspect a single slice.

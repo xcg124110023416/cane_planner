@@ -118,9 +118,20 @@ Pᵢ = P₀ + v × [(执行时间原点 − 观测时间戳) + τᵢ]
 
 具体显示颜色、范围与尺寸调整见 [走廊使用说明](docs/PLANNER3_CORRIDOR_USAGE.md)。会影响停车和绕行的实现选择见 [Planner 3 行为说明](docs/PLANNER3_BEHAVIOR_NOTES.md)。
 
-`timed_corridor_preview:=true` 将 RViz 的 **MPC_CorridorPreview** 切换到时空走廊预览。它从完整 A\* 路线的当前位置向前选取最多 3 段，每段最多 1 m。完整的 MPPI 预测时长划为最多 5 层，边界对齐实际步时。默认每层两步，约 0.56 s。青色是走廊，橙色是行人在这一层扫过的范围，红色是生成失败的参考段，黄色是本轮预算内来不及生成的参考段。文字显示每层的时间段和生成成功的段数。用 RViz 的 Orbit 视角可看开上下各层。轻量仿真可调 `timed_corridor_max_segments` 和 `timed_corridor_max_segment_length`，pedsim 启动器可用 `--timed-corridor-preview`。该预览单独用于观察。[SANDO 分段依据](https://github.com/mit-acl/sando/blob/1a738df919f9abe60cee3c1afbecd72579da8f6f/src/sando/sando.cpp#L778-L795)
+`timed_corridor_preview:=true` 将 RViz 的 **MPC_CorridorPreview** 切换到时空走廊预览。它从完整 A\* 路线的当前位置向前选取最多 3 段，每段最多 1 m。完整的 MPPI 预测时长划为最多 5 层，边界对齐实际步时。默认每层两步，约 0.56 s。五层走廊从早到晚用青蓝、薄荷绿、蓝紫、浅紫和粉色区分，时间标签与所在层同色。橙色是行人在这一层扫过的范围，红色是生成失败的参考段，黄色是本轮预算内来不及生成的参考段。文字显示每层的时间段和生成成功的段数。用 RViz 的 Orbit 视角可看开上下各层。轻量仿真可调 `timed_corridor_max_segments` 和 `timed_corridor_max_segment_length`，pedsim 启动器可用 `--timed-corridor-preview`。该预览单独用于观察。[SANDO 分段依据](https://github.com/mit-acl/sando/blob/1a738df919f9abe60cee3c1afbecd72579da8f6f/src/sando/sando.cpp#L778-L795)
 
-启用 `mpc_timed_corridor_enable:=true` 后，MPPI 用各时间层有效区域的空间并集硬筛选整条轨迹的质心与落脚点。首步还须满足对应时间层。后续预测若只出了对应层，按到该层的最近距离平方加代价，越晚的越界权重越低。可用 `mpc_timed_corridor_violation_weight` 调整软代价权重，默认 `6.0`。`mpc_timed_corridor_footprint_check:=true` 可额外开启加权结果和输出轨迹的全程人杖凸包硬检查，默认关闭。执行前仍基于最新观测检查当前姿态和首步的人杖与行人凸包。RViz 展示本轮实际使用的时间层，pedsim 启动器可用 `--timed-corridor` 启用时空模式。
+启用 `mpc_timed_corridor_enable:=true` 后，MPPI 和首步执行用各时间层有效区域的空间并集检查质心与落脚点。整条轨迹若只出了对应层，按到该层的最近距离平方加代价，越晚的越界权重越低。可用 `mpc_timed_corridor_violation_weight` 调整软代价权重，默认 `6.0`。`mpc_timed_corridor_footprint_check:=true` 可额外开启加权结果和输出轨迹的全程人杖凸包硬检查，默认关闭。执行前仍基于最新观测检查当前姿态和首步的人杖与行人凸包。RViz 展示本轮实际使用的时间层，pedsim 启动器可用 `--timed-corridor` 启用时空模式。
+
+### SANDO 热力图 A* 实验
+
+```bash
+roslaunch plan_manage sim_kin_replan.launch planner:=3 use_pedestrians:=true \
+  pedestrian_scenario:=dwcg_crossing astar_sando_heatmap:=true
+```
+
+首次和周期 A* 都用热力图给参考路径打分。墙壁和行人当前身体框不可穿越，行人未来位置和墙边的热度提高经过代价。行人预测仍取 MPPI 的时长，A* 路线作为现有五层走廊的参考。默认从仿真使用的 PCD 读取二维静态占用格，关闭局部三维 ESDF 更新和静态距离场计算。此模式用于已知地图的轻量仿真。用 `planner3_disable_esdf:=false use_static_global_map:=true` 可在同一二维占用地图上保留 ESDF 更新做对照。[热力图实现说明](docs/PLANNER3_SANDO_MIGRATION_REVIEW.md#热力图-a-前端)
+
+在 RViz 勾选 **Astar_SandoHeatmap**，设置终点后即可看到 A* 实际用过的热度栅格。颜色由蓝到黄再到红，表示经过代价逐渐增大。话题为 `/astar/sando_heatmap`，类型为 `visualization_msgs/Marker`。
 
 ## 编译
 
@@ -283,8 +294,8 @@ roslaunch plan_manage kin_replan.launch planner:=2
 | `mpc/random_seed` | `0` | 初始化随机种子；运行中不逐周期重新播种 |
 | `mpc/timed_collision_enable` | `true` | 启用 MPC 行人匀速预测几何 |
 | `mpc/timed_rollout_reject` | `false` | 开启时以全预测期 SAT 筛选轨迹；默认仅在首步执行前复检 |
-| `mpc/timed_corridor_enable` | `false` | 用各层空间并集约束全程，按首步硬约束和后续软代价使用时间层 |
-| `mpc/timed_corridor_violation_weight` | `6.0` | 后续预测的时间层越界代价权重 |
+| `mpc/timed_corridor_enable` | `false` | 用各层空间并集约束全程，按各步对应层计算越界软代价 |
+| `mpc/timed_corridor_violation_weight` | `6.0` | 各步预测的时间层越界代价权重 |
 | `mpc/timed_corridor_footprint_check` | `false` | 加权后对完整人杖凸包检查全程时间层 |
 | `human_response/enabled` | `false` | 仅轻量 planner 3：启用实际 LFPC 转向响应延迟 |
 | `human_response/reaction_delay` | `0.3` | 提示延迟秒数；生效时刻受步态边界与计算调度影响 |

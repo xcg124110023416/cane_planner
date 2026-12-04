@@ -35,7 +35,7 @@ public:
   enum OCCUPANCY { UNKNOWN, FREE, OCCUPIED };
 
   void setDetector(const std::shared_ptr<onboardDetector::dynamicDetector>& detector);
-  void initMap(ros::NodeHandle& nh);
+  void initMap(ros::NodeHandle& nh, bool update_esdf = true);
   void inputPointCloud(const pcl::PointCloud<pcl::PointXYZ>& points, const int& point_num,
                        const Eigen::Vector3d& camera_pos);
   void BuildsimulationMap(const pcl::PointCloud<pcl::PointXYZ>& points, const int& point_num,

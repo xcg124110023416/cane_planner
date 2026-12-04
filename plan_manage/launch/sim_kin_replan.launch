@@ -19,7 +19,8 @@
 
     <arg name="odometry_topic" value = "/simulation_generator/odom"/>
     <arg name="mpc_timed_rollout_reject" default="false"/>
-    <arg name="mpc_timed_corridor_enable" default="false"/>
+    <arg name="astar_sando_heatmap" default="false"/>
+    <arg name="mpc_timed_corridor_enable" default="$(arg astar_sando_heatmap)"/>
     <arg name="mpc_timed_corridor_footprint_check" default="false"/>
     <arg name="mpc_timed_corridor_violation_weight" default="6.0"/>
     <arg name="mpc_timed_collision_enable" default="true"/>
@@ -72,7 +73,8 @@
     <arg name="pedestrian_scenario" default="$(eval 'dwcg_crossing' if arg('planner') == 3 else 'mixed')"/>
     <arg name="pedestrian_scenario_config" default="$(find plan_manage)/config/pedestrian_scenarios.yaml"/>
     <arg name="pedestrian_remember_last" default="true"/>
-    <arg name="use_static_global_map" default="false"/>
+    <arg name="planner3_disable_esdf" default="$(arg astar_sando_heatmap)"/>
+    <arg name="use_static_global_map" default="$(arg planner3_disable_esdf)"/>
     <arg name="use_static_global_esdf" default="false"/>
     <arg name="static_map_pcd" default="$(find map_generator)/resource/office2_modify.pcd"/>
     <arg name="simulation_map_pcd" default="$(arg static_map_pcd)"/>
@@ -174,7 +176,9 @@
         <arg name="convex_corridor_max_segment_length" value="$(arg convex_corridor_max_segment_length)"/>
         <arg name="use_static_global_map" value="$(arg use_static_global_map)"/>
         <arg name="use_static_global_esdf" value="$(arg use_static_global_esdf)"/>
-        <arg name="static_map_pcd" value="$(arg static_map_pcd)"/>
+        <arg name="astar_sando_heatmap" value="$(arg astar_sando_heatmap)"/>
+        <arg name="planner3_disable_esdf" value="$(arg planner3_disable_esdf)"/>
+        <arg name="static_map_pcd" value="$(eval arg('simulation_map_pcd') if arg('planner3_disable_esdf') else arg('static_map_pcd'))"/>
         <arg name="static_map_min_height" value="$(arg static_map_min_height)"/>
         <arg name="static_map_max_height" value="$(arg static_map_max_height)"/>
         <arg name="static_map_inflation" value="$(arg static_map_inflation)"/>

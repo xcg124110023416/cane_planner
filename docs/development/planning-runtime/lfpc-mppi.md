@@ -40,10 +40,9 @@ from executed poses and reference geometry.
 
 With `mpc/timed_corridor_enable=true`, each rollout must keep its COM samples
 and support feet in the spatial union of certified regions across all time
-windows. The first step also requires containment in its assigned time
-windows. A hard check at a shared time boundary requires both windows.
-Later poses within the spatial union receive a penalty only where they leave
-their assigned window. For each support phase the controller takes the largest
+windows. Samples within the spatial union receive a penalty only where they
+leave their assigned window, including in the first step. For each support
+phase the controller takes the largest
 COM or support-foot penalty. It sums those across the rollout and multiplies
 by `mpc/timed_corridor_violation_weight` (default `6.0`). Each penalty is the
 squared distance to the window divided by `1 + t`, with `t` in seconds.
@@ -53,7 +52,7 @@ time boundaries the larger distance applies.
 The optional `mpc/timed_corridor_footprint_check` adds full-horizon hard
 containment of the human-cane hull in the assigned windows for weighted
 proposals and final replay, including fallback. The option defaults to false.
-The first window supplies the corridor for the nominal first-step execution.
+The spatial union supplies the corridor for nominal first-step execution.
 Time-layered mode skips the optional boundary margin cost.
 
 The manager builds these windows from the current transaction's accepted map

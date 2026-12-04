@@ -912,7 +912,7 @@ TEST(TimedMpcRuntime, RolloutCanEnterSpaceThatOpensInALaterWindow) {
     EXPECT_GT(c.getDebugMetrics().convex_corridor_reject_count,0);
 }
 
-TEST(TimedMpcRuntime, LaterStepMayLeaveItsWindowButMustStayInSpatialUnion) {
+TEST(TimedMpcRuntime, BothStepsMayLeaveTheirWindowsButMustStayInSpatialUnion) {
     auto model=StaticMpcTestAccess::model();
     MpcController c;
     StaticMpcTestAccess::configure(c);
@@ -949,13 +949,28 @@ TEST(TimedMpcRuntime, LaterStepMayLeaveItsWindowButMustStayInSpatialUnion) {
     c.plan(model,goal);
     EXPECT_FALSE(c.lastPlanValid());
 
-    // A later window admitting a point does not relax the first step.
+    // The first step can use space certified in a different window.
     restricted.segments={box(-9,.5*first_end,-9,9)};
     windows.layers.front().cells={restricted};
     windows.layers.back().cells={open};
     c.setTimedCorridor(windows);
     c.plan(model,goal);
-    EXPECT_FALSE(c.lastPlanValid());
+    ASSERT_TRUE(c.lastPlanValid());
+    EXPECT_EQ(baseline,c.getBestPath());
+    EXPECT_GT(c.getDebugMetrics().executed_total_cost,baseline_cost);
+
+    windows.layers.front().cells.clear();
+    c.setTimedCorridor(windows);
+    c.plan(model,goal);
+    ASSERT_TRUE(c.lastPlanValid());
+    EXPECT_TRUE(c.revalidateTimedPath(0.));
+
+    ASSERT_TRUE(c.setTimedPedestrians({movingBox({first_end+.25,0.},Eigen::Vector2d::Zero())},0.));
+    c.plan(model,goal);
+    ASSERT_TRUE(c.lastPlanValid());
+    EXPECT_FALSE(c.timedCollision().intersects(model->getCOMPos().head<2>(),0.));
+    EXPECT_FALSE(c.revalidateTimedPath(0.));
+    EXPECT_TRUE(c.collisionWitness().valid);
 }
 
 TEST(TimedMpcRuntime, PenalizesDistanceToAssignedLayerAndDiscountsFutureTime) {

@@ -232,4 +232,20 @@ TEST(TimeLayeredCorridor, CrossingClosesOnlyOneCellAndItReopens) {
     good(preview.layers.back().cells[1]);
 }
 
+TEST(TimeLayeredCorridor, SpatialUnionIncludesRootFromALaterLayer) {
+    const Path path{V(2.,3.),V(3.,3.)};
+    const C::MovingPolygon pedestrian{{V(1.9,2.95),V(2.1,2.95),V(2.1,3.05),V(1.9,3.05)},V(0.,-1.)};
+    C generator;
+    const auto preview=generator.buildTimeLayers(path,grid(),{pedestrian},1,1.,2,.4);
+    ASSERT_EQ(2u,preview.layers.size());
+    EXPECT_FALSE(preview.layers.front().cells.front().feasible);
+    good(preview.layers.back().cells.front());
+    const auto spatial=preview.spatialUnion();
+    good(spatial);
+    EXPECT_TRUE(spatial.complete);
+    EXPECT_DOUBLE_EQ(1.,spatial.covered_length);
+    EXPECT_TRUE(std::any_of(spatial.segments.begin(),spatial.segments.end(),
+        [&](const C::Segment& segment){return C::contains(segment,path.front());}));
+}
+
 int main(int argc,char**argv){testing::InitGoogleTest(&argc,argv);return RUN_ALL_TESTS();}
