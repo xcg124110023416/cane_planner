@@ -11,6 +11,15 @@ using namespace fast_planner;
 
 namespace cane_planner
 {
+    namespace
+    {
+        bool projectedCellBlocked(size_t address, const std::vector<uint8_t>& inflated,
+            const std::vector<uint8_t>& known, bool require_known)
+        {
+            return inflated[address] || (require_known && !known[address]);
+        }
+    }
+
     CollisionDetection::~CollisionDetection()
     {
     }
@@ -860,6 +869,7 @@ bool CollisionDetection::isTraversable(double x, double y) {
             (upper.array() <= lower.array()).any() ||
             lower.cwiseAbs().maxCoeff() > 10000. || upper.cwiseAbs().maxCoeff() > 10000.) return false;
         Eigen::Vector2d base, extent;
+        const bool projected = !static_global_esdf_ready_ && static_global_map_ready_;
         if (static_global_esdf_ready_) {
             resolution = global_esdf_resolution_;
             base = global_esdf_origin_.head<2>();
@@ -868,7 +878,7 @@ bool CollisionDetection::isTraversable(double x, double y) {
                 global_esdf_distance_.size() != static_cast<size_t>(global_esdf_size_.x()) * global_esdf_size_.y() * global_esdf_size_.z()) {
                 reason = "INVALID_ESDF_DATA"; return false;
             }
-        } else if (static_global_map_ready_) {
+        } else if (projected) {
             resolution = static_map_resolution_;
             base = static_origin_;
             extent = resolution * static_size_.cast<double>();
@@ -891,15 +901,27 @@ bool CollisionDetection::isTraversable(double x, double y) {
         if ((size.array() <= 0).any() || resolution*size.maxCoeff()>100. ||
             static_cast<int64_t>(size.x())*size.y()>1000000) { reason = "GRID_BUDGET"; return false; }
         blocked.assign(static_cast<size_t>(size.x())*size.y(), 1);
-        for (int y=0; y<size.y(); ++y) for (int x=0; x<size.x(); ++x) {
-            const Eigen::Vector2d p = origin+resolution*Eigen::Vector2d(x+.5,y+.5);
-            // All selected queries use floor-indexed cells, not interpolation.
-            // A center identifies an entire aligned XY bin; blocked bins become
-            // full convex obstacles. Preserve each backend's margins, vertical
-            // samples and unknown/model classification exactly.
-            const bool free = (static_global_esdf_ready_ || static_global_map_ready_)
-                ? isStaticTraversable(p.x(), p.y()) : isTraversable(p.x(), p.y());
-            blocked[y*size.x()+x] = free ? 0 : 1;
+        if (projected) {
+            // The crop already aligns with the source cells. Read their masks directly.
+            // Keep any padding from rounding at the upper boundary blocked.
+            const Eigen::Vector2i in_map = last.cwiseMin(static_size_) - first;
+            const size_t source_stride = static_size_.y();
+            for (int y = 0; y < in_map.y(); ++y) {
+                size_t source = first.x() * source_stride + first.y() + y;
+                const size_t row = y * size.x();
+                for (int x = 0; x < in_map.x(); ++x, source += source_stride) {
+                    blocked[row + x] = projectedCellBlocked(source, static_inflated_,
+                        static_known_inflated_, static_require_known_region_);
+                }
+            }
+        } else {
+            // ESDF queries at cell centers retain each backend's vertical samples and margin.
+            for (int y=0; y<size.y(); ++y) for (int x=0; x<size.x(); ++x) {
+                const Eigen::Vector2d p = origin+resolution*Eigen::Vector2d(x+.5,y+.5);
+                const bool free = static_global_esdf_ready_
+                    ? isStaticTraversable(p.x(), p.y()) : isTraversable(p.x(), p.y());
+                blocked[y*size.x()+x] = free ? 0 : 1;
+            }
         }
         if (revision) *revision = staticMapRevisionUnlocked();
         reason = "OK"; return true;
@@ -926,10 +948,8 @@ bool CollisionDetection::isTraversable(double x, double y) {
         Eigen::Vector2i id = staticPosToIndex(Eigen::Vector2d(x, y));
         if (!isInStaticMap(id))
             return false;
-        const int adr = staticToAddress(id);
-        if (static_require_known_region_ && !static_known_inflated_[adr])
-            return false;
-        return static_inflated_[adr] == 0;
+        return !projectedCellBlocked(staticToAddress(id), static_inflated_,
+            static_known_inflated_, static_require_known_region_);
     }
 
     double CollisionDetection::getStaticCollisionDistance(Eigen::Vector2d pos)

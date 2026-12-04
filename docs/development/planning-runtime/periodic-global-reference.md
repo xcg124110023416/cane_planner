@@ -19,6 +19,9 @@ boundaries, so path publication is not a 5Hz guarantee.
 Astar::snapshotGlobalReference copies the selected grid and configuration under
 the manager transaction. Astar::evaluateGlobalReference evaluates this immutable
 value in a background worker, without a live manager, map, Astar object or mutex.
+Projected 2D occupancy snapshots crop the aligned map by integer index, using the
+same inflated-occupancy and known-region masks as point queries. The planner and
+execution checks share this grid reader.
 The synchronous searchGlobalReference wrapper remains for algorithm callers.
 Search covers the full selected map bounds, from the request's actual
 CoM to exact end_pt. It does not inspect an old blocked interval, crop around a
