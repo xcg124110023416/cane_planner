@@ -133,6 +133,8 @@ roslaunch plan_manage sim_kin_replan.launch planner:=3 use_pedestrians:=true \
 
 在 RViz 勾选 **Astar_SandoHeatmap**，设置终点后即可看到 A* 实际用过的热度栅格。颜色由蓝到黄再到红，表示经过代价逐渐增大。话题为 `/astar/sando_heatmap`，类型为 `visualization_msgs/Marker`。
 
+SANDO 仿真默认使用横切面目标。沿参考线向前取 1.2 m，范围不足时在参考段末端取横截面。候选按预计通过时间，计算到对应层区间左右边界的距离 `L` 和 `R`，用 `(|L-R|/(L+R))⁴` 衡量横向偏靠程度。该代价由 `mpc_timed_goal_balance_weight`（默认 1.0）独立加权，区间外仍按越界距离计入目标代价。可用 `mpc_lookahead_dist` 修改前视距离，追加 `mpc_timed_goal_balance_weight:=0` 单独关闭这项代价，或用 `mpc_timed_goal_section_enable:=false` 恢复原追逐点。[局部优化约束](docs/development/planning-runtime/lfpc-mppi.md#time-layered-corridor)
+
 ## 编译
 
 使用 ROS1 Noetic、C++14 和 `catkin_tools`。主要原生依赖包括 Eigen、PCL、OpenCV 和 NLopt；FIRI 的 MVIE 优化使用 NLopt。即使只运行静态仿真，编译也需要工作空间中的 `LV-DOT/onboard_detector` 消息包。

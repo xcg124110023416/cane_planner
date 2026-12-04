@@ -63,6 +63,11 @@ void MpcController::setParam(ros::NodeHandle &nh)
     nh.param("mpc/timed_rollout_reject", cfg_.timed_rollout_reject, false);
     nh.param("mpc/timed_corridor_footprint_check", cfg_.timed_corridor_footprint_check, false);
     nh.param("mpc/timed_corridor_violation_weight", cfg_.timed_corridor_violation_weight, 6.);
+    nh.param("mpc/timed_goal_balance_weight", cfg_.timed_goal_balance_weight, 1.);
+    if (!std::isfinite(cfg_.timed_goal_balance_weight) || cfg_.timed_goal_balance_weight<0.) {
+        ROS_WARN("[MPC] Invalid timed goal balance weight; using 1.0");
+        cfg_.timed_goal_balance_weight=1.;
+    }
     nh.param("mpc/timed_robot_radius", cfg_.timed_robot_radius, 0.25);
     nh.param("human_cane/enabled",cfg_.footprint.enabled,true);
     nh.param("human_cane/body_radius",cfg_.footprint.body_radius,.25);
@@ -191,6 +196,7 @@ void MpcController::setConvexCorridor(const std::vector<ConvexCorridor::Segment>
 {
     timed_corridor_active_ = false;
     corridor_windows_.clear();
+    goal_intervals_.clear();
     convex_corridor_segments_ = segments;
     has_convex_corridor_ = !segments.empty() && std::all_of(
         segments.begin(), segments.end(), [](const ConvexCorridor::Segment &segment) {
@@ -209,6 +215,7 @@ void MpcController::setTimedCorridor(const ConvexCorridor::TimeLayers& corridor)
 {
     timed_corridor_active_ = true;
     corridor_windows_.clear();
+    goal_intervals_.clear();
     for (const auto& layer : corridor.layers) {
         CorridorWindow window{layer.start, layer.end, {}, {}};
         for (const auto& cell : layer.cells)
@@ -218,12 +225,62 @@ void MpcController::setTimedCorridor(const ConvexCorridor::TimeLayers& corridor)
     }
 }
 
+void MpcController::setTimedGoalSection(const ConvexCorridor::TimeLayers& corridor,
+                                        double lookahead, const Eigen::Vector2d& final_goal, double final_radius)
+{
+    goal_intervals_.clear();
+    if (!timed_corridor_active_ || corridor.reference.size()<2 || !(lookahead>0.)) return;
+    const auto& reference=corridor.reference;
+    size_t cell=0;
+    double remaining=lookahead;
+    for (;cell+2<reference.size();++cell) {
+        const double length=(reference[cell+1]-reference[cell]).norm();
+        if (remaining<=length) break;
+        remaining-=length;
+    }
+    const Eigen::Vector2d edge=reference[cell+1]-reference[cell];
+    const double length=edge.norm();
+    if (!(length>1e-6)) return;
+    goal_section_forward_=edge/length;
+    goal_section_center_=reference[cell]+std::min(remaining,length)*goal_section_forward_;
+    if ((goal_section_center_-final_goal).norm()<=final_radius ||
+        (goal_section_center_-reference.front()).dot(goal_section_forward_)<=1e-6) return;
+    const Eigen::Vector2d lateral(-goal_section_forward_.y(),goal_section_forward_.x());
+    const double inf=std::numeric_limits<double>::infinity();
+    bool usable=false;
+    for (const auto& layer:corridor.layers) {
+        GoalInterval interval{layer.start,layer.end,inf,-inf};
+        if (cell<layer.cells.size() && layer.cells[cell].feasible) {
+            for (const auto& region:layer.cells[cell].segments) {
+                // Use the connected slice through the A* seed and keep its
+                // bypass side. Adjacent disconnected regions are other routes.
+                if (!ConvexCorridor::contains(region,goal_section_center_)) continue;
+                double lo=-inf,hi=inf;
+                for (const auto& face:region.halfspaces) {
+                    const double slope=face.normal.dot(lateral);
+                    const double slack=face.offset-face.normal.dot(goal_section_center_);
+                    if (slope>1e-9) hi=std::min(hi,slack/slope);
+                    else if (slope< -1e-9) lo=std::max(lo,slack/slope);
+                }
+                if (std::isfinite(lo) && std::isfinite(hi) && lo<=hi) {
+                    interval.lo=std::min(interval.lo,lo);
+                    interval.hi=std::max(interval.hi,hi);
+                    usable=true;
+                }
+            }
+        }
+        goal_intervals_.push_back(interval);
+    }
+    if (!usable) goal_intervals_.clear();
+}
+
 void MpcController::clearConvexCorridor()
 {
     has_convex_corridor_ = false;
     convex_corridor_segments_.clear();
     timed_corridor_active_ = false;
     corridor_windows_.clear();
+    goal_intervals_.clear();
 }
 
 // =========================================================================
@@ -380,6 +437,61 @@ double MpcController::timedCorridorPenalty(const Eigen::Vector2d& p, double time
     if (!matched || (!inside_spatial_union &&
                      !std::any_of(corridor_windows_.begin(),corridor_windows_.end(),contains))) return infinity;
     return distance_squared/(1. + time);
+}
+
+MpcController::GoalSectionScore MpcController::goalSectionScore(
+    const Eigen::Vector2d& start, const Rollout& rollout) const
+{
+    const Eigen::Vector2d lateral(-goal_section_forward_.y(),goal_section_forward_.x());
+    const auto score_at=[&](const Eigen::Vector2d& point,double time) {
+        const double offset=lateral.dot(point-goal_section_center_);
+        GoalSectionScore score;
+        for (const auto& interval:goal_intervals_) {
+            if (time<interval.start-1e-9 || time>interval.end+1e-9) continue;
+            if (interval.lo>interval.hi) {
+                // Match the one-metre violation for an absent time-layer region.
+                score.distance=std::max(score.distance,1.);
+                continue;
+            }
+            const double left=offset-interval.lo, right=interval.hi-offset;
+            score.distance=std::max({score.distance,-left,-right});
+            const double width=interval.hi-interval.lo;
+            if (width>1e-9) {
+                const double ratio=std::min(1.,std::abs(left-right)/width);
+                const double square=ratio*ratio;
+                score.imbalance=std::max(score.imbalance,square*square);
+            }
+        }
+        return score;
+    };
+    Eigen::Vector2d previous=start,furthest=start;
+    double previous_time=0.,furthest_time=0.;
+    double previous_remaining=(goal_section_center_-start).dot(goal_section_forward_);
+    double best_remaining=previous_remaining;
+    for (size_t i=0;i<rollout.path.size();++i) {
+        const Eigen::Vector2d point=rollout.path[i].head<2>();
+        const double time=rollout.times[i];
+        const double remaining=(goal_section_center_-point).dot(goal_section_forward_);
+        if (previous_remaining>0. && remaining<=0.) {
+            const double fraction=previous_remaining/(previous_remaining-remaining);
+            auto score=score_at(previous+fraction*(point-previous),previous_time+fraction*(time-previous_time));
+            if (rollout.terminal) score.distance=0.;
+            return score;
+        }
+        if (remaining<best_remaining) {
+            best_remaining=remaining;
+            furthest=point;
+            furthest_time=time;
+        }
+        previous=point;
+        previous_time=time;
+        previous_remaining=remaining;
+    }
+    // A rollout ending at the goal only pays for a section it actually crossed.
+    if (rollout.terminal) return {};
+    auto score=score_at(furthest,furthest_time);
+    score.distance=std::hypot(std::max(0.,best_remaining),score.distance);
+    return score;
 }
 
 bool MpcController::timedFootprintFree(const Rollout& rollout)
@@ -641,6 +753,8 @@ MpcController::Rollout MpcController::rolloutSequence(const LFPC& base,
     if(controls.size()!=size_t(cfg_.horizon_steps))return result;
     LFPC state;state.copyState(base);
     double clearance = cfg_.d_corridor_comfort;
+    const bool section_goal = !goal_intervals_.empty();
+    const Eigen::Vector2d start=state.getCOMPos().head<2>();
     const bool score_clearance = cfg_.margin_cost_enable && cfg_.w_corridor_margin > 0. &&
                                  clearance > 0. && !corridor_boundary_.empty();
     double elapsed=0.,motion_cost=0.,previous_action=0.,timed_penalty=0.;bool arrived=false;
@@ -654,13 +768,18 @@ MpcController::Rollout MpcController::rolloutSequence(const LFPC& base,
         if (n == 0) result.first_step_samples = result.path.size();
         motion_cost+=cfg_.w_steer*std::abs(action)+(n>0?cfg_.w_dapi*std::abs(action-previous_action):0.);
         previous_action=action;++result.steps;
-        arrived=arrived || distanceToGoal(state,goal)<cfg_.goal_arrival_threshold;
+        if (!section_goal) arrived=arrived || distanceToGoal(state,goal)<cfg_.goal_arrival_threshold;
         // Local arrival only suppresses terminal distance cost, never safety or
         // suffix walking cost. Only the actual final goal permits idle termination.
         result.terminal=final_goal && (state.getCOMPos().head<2>()-*final_goal).norm()<final_radius;
         if(result.terminal)break;
     }
-    result.cost=motion_cost+(arrived?0.:(cfg_.w_goal/cfg_.horizon_steps)*distanceToGoal(state,goal));
+    GoalSectionScore goal_score;
+    if (section_goal) {
+        goal_score=goalSectionScore(start,result);
+    } else if (!arrived) goal_score.distance=distanceToGoal(state,goal);
+    result.cost=motion_cost+(cfg_.w_goal/cfg_.horizon_steps)*goal_score.distance+
+        cfg_.timed_goal_balance_weight*goal_score.imbalance;
     if (timed_corridor_active_) result.cost += cfg_.timed_corridor_violation_weight*timed_penalty;
     if (score_clearance) {
         const double deficit = cfg_.d_corridor_comfort - clearance;

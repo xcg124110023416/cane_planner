@@ -28,6 +28,9 @@
     <arg name="mpc_timed_collision_enable" default="true"/>
     <arg name="mpc_timed_rollout_reject" default="false"/>
     <arg name="mpc_timed_corridor_enable" default="false"/>
+    <arg name="mpc_timed_goal_section_enable" default="false"/>
+    <arg name="mpc_timed_goal_balance_weight" default="1.0"/>
+    <arg name="mpc_lookahead_dist" default="3.0"/>
     <arg name="mpc_timed_corridor_footprint_check" default="false"/>
     <arg name="mpc_timed_corridor_violation_weight" default="6.0"/>
     <arg name="mpc_timed_robot_radius" default="0.25"/>
@@ -131,7 +134,7 @@
         <param name="manager/global_wp_smoothing_min_turn_angle" value="0.55" type="double"/>
         <param name="manager/global_wp_smoothing_samples" value="4" type="int"/>
         <!-- 前向截断距离：从最近投影点向前看多少米选为当前目标 -->
-        <param name="manager/lookahead_dist" value="3.0" type="double"/>
+        <param name="manager/lookahead_dist" value="$(arg mpc_lookahead_dist)" type="double"/>
         <param if="$(eval arg('planner') == 3)" name="manager/global_replan_period" value="$(arg global_replan_period)" type="double"/>
         <param name="manager/max_vel" value="1.0" type="double"/>
         <param name="manager/max_acc" value="2.0" type="double"/>
@@ -293,6 +296,8 @@
         <param if="$(eval arg('planner') == 3)" name="mpc/timed_collision_enable" value="$(arg mpc_timed_collision_enable)" type="bool"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/timed_rollout_reject" value="$(arg mpc_timed_rollout_reject)" type="bool"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/timed_corridor_enable" value="$(arg mpc_timed_corridor_enable)" type="bool"/>
+        <param if="$(eval arg('planner') == 3)" name="mpc/timed_goal_section_enable" value="$(arg mpc_timed_goal_section_enable)" type="bool"/>
+        <param if="$(eval arg('planner') == 3)" name="mpc/timed_goal_balance_weight" value="$(arg mpc_timed_goal_balance_weight)" type="double"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/timed_corridor_footprint_check" value="$(arg mpc_timed_corridor_footprint_check)" type="bool"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/timed_corridor_violation_weight" value="$(arg mpc_timed_corridor_violation_weight)" type="double"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/timed_robot_radius" value="$(arg mpc_timed_robot_radius)" type="double"/>

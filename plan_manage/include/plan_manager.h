@@ -84,6 +84,7 @@ namespace cane_planner
         bool corridor_preview_enabled_ = false;
         bool timed_corridor_preview_ = false;
         bool mpc_timed_corridor_enabled_ = false;
+        bool mpc_timed_goal_section_enabled_ = false;
         int timed_corridor_max_segments_ = 3;
         double timed_corridor_max_segment_length_ = 1.;
         double corridor_preview_period_ = .2;

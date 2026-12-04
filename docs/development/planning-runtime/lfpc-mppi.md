@@ -53,7 +53,29 @@ The optional `mpc/timed_corridor_footprint_check` adds full-horizon hard
 containment of the human-cane hull in the assigned windows for weighted
 proposals and final replay, including fallback. The option defaults to false.
 The spatial union supplies the corridor for nominal first-step execution.
-Time-layered mode skips the optional boundary margin cost.
+Time-layered mode skips the optional corridor-union margin cost.
+
+The lightweight SANDO launch enables `mpc/timed_goal_section_enable` and sets
+`mpc_lookahead_dist` to 1.2 m for the timed goal section. After building the
+corridor, take a cross-section perpendicular to the reference segment at the
+lookahead station, capped at the end of the timed reference.
+In each layer, intersect it with the certified regions for that spatial
+segment on the A* seed's side. At the interpolated first forward crossing,
+let `L` and `R` be the distances from the CoM to the section boundaries.
+Add `mpc/timed_goal_balance_weight * (abs(L - R) / (L + R))^4` to the rollout
+cost. The ratio is capped at one outside the interval, where the goal
+distance term also charges the lateral gap. For a rollout that falls short,
+score the point with the greatest forward progress and include the remaining
+distance to the section. At time boundaries use the larger score across the
+two active layers for each cost term.
+When no layer supplies an interval or the station reaches the final goal, use
+the point objective. When a rollout ends within the final goal tolerance, its
+remaining goal distance is zero. A goal section crossed before termination
+still contributes the imbalance cost. The timed containment and execution
+checks remain active.
+
+Set `mpc_timed_goal_balance_weight:=0` to isolate the new cost, or append
+`mpc_timed_goal_section_enable:=false` for a point-goal comparison.
 
 The manager builds these windows from the current transaction's accepted map
 and pedestrian observations, before MPPI. It publishes the same window set

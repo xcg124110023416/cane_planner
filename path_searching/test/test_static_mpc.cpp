@@ -69,6 +69,13 @@ public:
     static double timedCorridorPenalty(const MpcController& c,const Eigen::Vector2d& position,double time) {
         return c.timedCorridorPenalty(position,time);
     }
+    static auto goalSectionScore(const MpcController& c, const std::vector<Eigen::Vector3d>& points,
+                                 const std::vector<double>& times) {
+        MpcController::Rollout rollout;
+        rollout.path=points;
+        rollout.times=times;
+        return c.goalSectionScore(Eigen::Vector2d::Zero(),rollout);
+    }
     static auto samples(MpcController& c,const std::vector<double>& mean,const std::vector<double>& incumbent) {return c.sampleSequences(mean,incumbent);}
     static void temperature(MpcController& c,double value) {c.cfg_.temperature=value;}
     static void coldStartBudget(MpcController& c) {
@@ -1006,6 +1013,100 @@ TEST(TimedMpcRuntime, SharedWindowBoundaryUsesBothUnions) {
     EXPECT_FALSE(StaticMpcTestAccess::inCorridorAt(c,{1.,0.},1.13));
     c.setConvexCorridor({left});
     EXPECT_TRUE(StaticMpcTestAccess::inCorridorAt(c,{-1.,0.},1.13));
+}
+
+TEST(TimedMpcRuntime, GoalSectionUsesInterpolatedArrivalTimeAndKeepsReferenceSide) {
+    MpcController c;
+    ConvexCorridor::Result early,late;
+    early.feasible=late.feasible=true;
+    early.segments={box(-1.,4.,-1.,.25)};
+    late.segments={box(-1.,4.,-.25,1.),box(-1.,4.,1.25,2.)};
+    ConvexCorridor::TimeLayers windows;
+    windows.reference={{0.,0.},{3.,0.}};
+    windows.layers={{0.,1.,{}, {early}}, {1.,2.,{}, {late}}};
+    c.setTimedCorridor(windows);
+    c.setTimedGoalSection(windows,3.,{5.,0.},.1);
+    const std::vector<Eigen::Vector3d> crossing{{2.,.7,0.},{4.,.7,0.}};
+    const auto before_boundary=StaticMpcTestAccess::goalSectionScore(c,crossing,{.4,1.4});
+    EXPECT_NEAR(.45,before_boundary.distance,1e-12);
+    EXPECT_DOUBLE_EQ(1.,before_boundary.imbalance);
+    const auto at_boundary=StaticMpcTestAccess::goalSectionScore(c,crossing,{.4,1.6});
+    EXPECT_NEAR(.45,at_boundary.distance,1e-12);
+    EXPECT_DOUBLE_EQ(1.,at_boundary.imbalance);
+    const auto after_boundary=StaticMpcTestAccess::goalSectionScore(c,crossing,{.4,1.8});
+    EXPECT_DOUBLE_EQ(0.,after_boundary.distance);
+    EXPECT_NEAR(std::pow(.52,4),after_boundary.imbalance,1e-12);
+    const auto disconnected=StaticMpcTestAccess::goalSectionScore(c,{{2.,1.6,0.},{4.,1.6,0.}},{1.1,1.8});
+    EXPECT_NEAR(.6,disconnected.distance,1e-12);
+    EXPECT_DOUBLE_EQ(1.,disconnected.imbalance);
+    const auto short_rollout=StaticMpcTestAccess::goalSectionScore(c,{{2.5,.7,0.}},{1.5});
+    EXPECT_DOUBLE_EQ(.5,short_rollout.distance);
+    EXPECT_NEAR(after_boundary.imbalance,short_rollout.imbalance,1e-12);
+}
+
+TEST(TimedMpcRuntime, GoalSectionImbalanceIsSymmetricQuarticAndIndependentOfWidth) {
+    MpcController c;
+    ConvexCorridor::Result region;
+    region.feasible=true;
+    region.segments={box(-1.,4.,-1.,1.)};
+    ConvexCorridor::TimeLayers windows;
+    windows.reference={{0.,0.},{3.,0.}};
+    windows.layers={{0.,2.,{}, {region}}};
+    c.setTimedCorridor(windows);
+    c.setTimedGoalSection(windows,3.,{5.,0.},.1);
+    const auto crossing_cost=[&](double y) {
+        return StaticMpcTestAccess::goalSectionScore(c,{{2.,y,0.},{4.,y,0.}},{.5,1.5});
+    };
+    EXPECT_DOUBLE_EQ(0.,crossing_cost(0.).imbalance);
+    EXPECT_NEAR(.0001,crossing_cost(.1).imbalance,1e-12);
+    EXPECT_NEAR(.0256,crossing_cost(.4).imbalance,1e-12);
+    EXPECT_NEAR(.4096,crossing_cost(.8).imbalance,1e-12);
+    EXPECT_NEAR(crossing_cost(.8).imbalance,crossing_cost(-.8).imbalance,1e-12);
+    EXPECT_DOUBLE_EQ(0.,crossing_cost(.8).distance);
+
+    windows.layers.front().cells.front().segments={box(-1.,4.,-2.,2.)};
+    c.setTimedGoalSection(windows,3.,{5.,0.},.1);
+    EXPECT_NEAR(.0256,crossing_cost(.8).imbalance,1e-12);
+}
+
+TEST(TimedMpcRuntime, TerminalRolloutPaysForCrossedGoalSection) {
+    auto model=StaticMpcTestAccess::model();
+    MpcController c;
+    StaticMpcTestAccess::configure(c);
+    StaticMpcTestAccess::horizon(c,4);
+    StaticMpcTestAccess::sampling(c,1,1,0.);
+    ConvexCorridor::Result cell;
+    cell.feasible=true;
+    cell.segments={box(-2.,6.,-1.,3.)};
+    ConvexCorridor::TimeLayers windows;
+    windows.reference={{0.,0.},{5.,0.}};
+    windows.layers={{0.,4*model->stepDuration(),{}, {cell}}};
+    c.setConvexCorridor(cell.segments);
+    c.setTimedCorridor(windows);
+    const Eigen::Vector3d objective(5.,0.,0.);
+    c.plan(model,objective);
+    ASSERT_TRUE(c.lastPlanValid());
+    const auto path=c.getBestPath();
+    const auto& times=c.getBestTimes();
+    const auto first_step=std::lower_bound(times.begin(),times.end(),model->stepDuration()-1e-9);
+    ASSERT_NE(first_step,times.end());
+    const Eigen::Vector2d early_goal=path[first_step-times.begin()].head<2>();
+    const Eigen::Vector2d late_goal=path.back().head<2>();
+    ASSERT_GT(late_goal.x(),early_goal.x()+.02);
+    const double section=.5*(early_goal.x()+late_goal.x());
+    const double radius=.001;
+
+    c.setTimedGoalSection(windows,section,late_goal,radius);
+    c.plan(model,objective,&late_goal,radius);
+    ASSERT_TRUE(c.lastPlanValid());
+    ASSERT_TRUE(c.optimizationEvidence().selected_terminal);
+    EXPECT_NEAR(.0625,c.getDebugMetrics().executed_total_cost,1e-12);
+
+    c.setTimedGoalSection(windows,section,early_goal,radius);
+    c.plan(model,objective,&early_goal,radius);
+    ASSERT_TRUE(c.lastPlanValid());
+    ASSERT_TRUE(c.optimizationEvidence().selected_terminal);
+    EXPECT_DOUBLE_EQ(0.,c.getDebugMetrics().executed_total_cost);
 }
 
 TEST(TimedMpcRuntime, FullFootprintCrossesInternalSeamButCannotLeaveWindow) {
