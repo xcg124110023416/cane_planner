@@ -127,6 +127,8 @@ bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_
     const PedestrianFrameToken frame{pedestrian_generation_,pedestrians_enabled_,pedestrian_header_.stamp,pedestrian_receipt_};
     std::vector<PoseSample> samples;
     const auto current=lfpc_model_->getCOMPos();const double current_yaw=lfpc_model_->getNextIterState().z();
+    const auto observation = observationWindow(current.head<2>());
+    const auto* window = sim_local_observation_ ? &observation : nullptr;
     const bool rebuild=execution_rebuild_corridor_ || collision_->getStaticMapRevision()!=execution_map_revision_;
     samples.push_back({current,current_yaw,execution_phase_});
     // Include boundary rotation, every nominal LFPC sample, and extra20ms poses.
@@ -166,8 +168,10 @@ bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_
         for(const auto& s:samples){social_lo=social_lo.cwiseMin(s.position.head<2>());social_hi=social_hi.cwiseMax(s.position.head<2>());}
         social_lo=social_lo.cwiseMin(canonical.getFootPosition());social_hi=social_hi.cwiseMax(canonical.getFootPosition());
         const auto padding=V::Constant(convex_corridor_->getConfig().local_radius).eval();
-        if(!collision_->getStaticCorridorGrid(social_lo-padding,social_hi+padding,social_grid.origin,social_grid.resolution,
-            social_size,social_grid.blocked,why,&snapshot_revision))return finish("INVALID_STATIC_CORRIDOR");
+        const V grid_lo = window ? window->bounds.min() : (social_lo-padding).eval();
+        const V grid_hi = window ? window->bounds.max() : (social_hi+padding).eval();
+        if(!collision_->getStaticCorridorGrid(grid_lo,grid_hi,social_grid.origin,social_grid.resolution,
+            social_size,social_grid.blocked,why,&snapshot_revision,window))return finish("INVALID_STATIC_CORRIDOR");
         social_grid.width=social_size.x();social_grid.height=social_size.y();
         const Eigen::Vector3d pose(current.x(),current.y(),current_yaw);
         if(pedestrians_enabled_)for(size_t i=0;i<pedestrian_observations_.size();++i) {
@@ -202,7 +206,8 @@ bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_
     }
     if(!dynamic_check.bind(obstacles,shape))return finish("DYNAMIC_DATA_INVALID");
     auto in_corridor=[&](const V& p) {
-        return p.allFinite() && std::any_of(execution_corridor_.segments.begin(),execution_corridor_.segments.end(),
+        return p.allFinite() && (!window || window->bounds.contains(p)) &&
+            std::any_of(execution_corridor_.segments.begin(),execution_corridor_.segments.end(),
             [&](const ConvexCorridor::Segment& region){return ConvexCorridor::contains(region,p,1e-6);});
     };
     if(!in_corridor(canonical.getFootPosition()))return finish("INVALID_STATIC_CORRIDOR");

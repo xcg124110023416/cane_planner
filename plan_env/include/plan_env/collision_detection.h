@@ -122,6 +122,12 @@ namespace cane_planner
     bool isTraversable(Eigen::Vector3d state, double times);
     double getCollisionDistance(Eigen::Vector2d pos);
     bool hasStaticGlobalMap() const { return static_global_esdf_ready_ || static_global_map_ready_; }
+    bool usesProjectedStaticMap() const { return static_global_map_ready_ && !static_global_esdf_ready_; }
+    struct ObservationWindow
+    {
+      Eigen::AlignedBox2d bounds;
+      bool allow_unknown = false;
+    };
     using MapRevision = std::pair<uint64_t,uint64_t>;
     // Static backends are immutable between init/setMap; local ESDF has its own revision.
     MapRevision getStaticMapRevision() const;
@@ -134,9 +140,11 @@ namespace cane_planner
     }
     // Conservative aligned 2D cell snapshot for static corridor inflation.
     // Preserves selected backend semantics; not an observed-free certificate.
+    // When requested, observed_cells describes half-open indices in the returned grid.
     bool getStaticCorridorGrid(const Eigen::Vector2d& lower, const Eigen::Vector2d& upper,
         Eigen::Vector2d& origin, double& resolution, Eigen::Vector2i& size,
-        std::vector<uint8_t>& blocked, std::string& reason, MapRevision* revision = nullptr);
+        std::vector<uint8_t>& blocked, std::string& reason, MapRevision* revision = nullptr,
+        const ObservationWindow* observation = nullptr, Eigen::AlignedBox2i* observed_cells = nullptr);
     bool isStaticTraversable(double x, double y) const;
     double getStaticCollisionDistance(Eigen::Vector2d pos);
     int countStaticTraversableAround(const Eigen::Vector2d &pos, double radius) const;

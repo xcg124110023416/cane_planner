@@ -33,17 +33,50 @@ ros::Time nextPeriodicDeadline(const ros::Time& phase,const ros::Time& now,doubl
     return phase+advance;
 }
 
-visualization_msgs::MarkerPtr makeSandoHeatmapMarker(const ConvexCorridor::Grid& grid,
-                                                   std::vector<float> heat, const Eigen::Vector2d& center,
+void clipReferenceToObservedGrid(ConvexCorridor::Polygon& path, const ConvexCorridor::Grid& grid,
+                                 double clearance)
+{
+    using Point = Eigen::Vector2d;
+    const Point inset = Point::Constant(clearance + 2e-9);
+    const Eigen::AlignedBox2d bounds(grid.origin + inset,
+        grid.origin + grid.resolution * Point(grid.width, grid.height) - inset);
+    if (path.empty() || !bounds.contains(path.front())) {
+        path.clear();
+        return;
+    }
+    for (size_t i = 1; i < path.size(); ++i) {
+        if (bounds.contains(path[i])) continue;
+        const Point previous = path[i - 1];
+        const Point delta = path[i] - previous;
+        double fraction = 1.;
+        for (int axis = 0; axis < 2; ++axis) {
+            if (path[i][axis] < bounds.min()[axis])
+                fraction = std::min(fraction, (bounds.min()[axis] - previous[axis]) / delta[axis]);
+            if (path[i][axis] > bounds.max()[axis])
+                fraction = std::min(fraction, (bounds.max()[axis] - previous[axis]) / delta[axis]);
+        }
+        path.resize(i);
+        if (fraction * delta.norm() > 1e-9) path.push_back(previous + fraction * delta);
+        return;
+    }
+}
+
+visualization_msgs::MarkerPtr makeSandoHeatmapMarker(const Astar::GlobalReferenceQuery& query,
+                                                   std::vector<float> heat,
                                                    const ros::Time& stamp)
 {
     if (heat.empty()) return {};
-    // Crop the display to cell centers in a 6 m square about the search start.
-    const double half_width_cells=3.0/grid.resolution;
-    const Eigen::Array2d center_index=(center-grid.origin).array()/grid.resolution-.5;
-    const Eigen::Array2d grid_size(grid.width,grid.height);
-    const Eigen::Array2i first=(center_index-half_width_cells).ceil().max(0.).min(grid_size).cast<int>();
-    const Eigen::Array2i end=(center_index+half_width_cells).ceil().max(0.).min(grid_size).cast<int>();
+    const auto& grid = query.grid;
+    Eigen::AlignedBox2i cells = query.observed_cells;
+    if (cells.isEmpty()) {
+        // Keep a bounded display for other modes that use a full search map.
+        const double half_width_cells = 3.0 / grid.resolution;
+        const Eigen::Array2d center_index = (query.start - grid.origin).array() / grid.resolution - .5;
+        const Eigen::Array2d grid_size(grid.width, grid.height);
+        cells = Eigen::AlignedBox2i(
+            (center_index - half_width_cells).ceil().max(0.).min(grid_size).cast<int>().matrix(),
+            (center_index + half_width_cells).ceil().max(0.).min(grid_size).cast<int>().matrix());
+    }
 
     auto marker=boost::make_shared<visualization_msgs::Marker>();
     marker->header.frame_id="world";
@@ -56,7 +89,7 @@ visualization_msgs::MarkerPtr makeSandoHeatmapMarker(const ConvexCorridor::Grid&
     marker->scale.z=.01;
     marker->color.a=.65;
     marker->lifetime=ros::Duration(.6);
-    for (int y=first.y();y<end.y();++y) for (int x=first.x();x<end.x();++x) {
+    for (int y=cells.min().y();y<cells.max().y();++y) for (int x=cells.min().x();x<cells.max().x();++x) {
         const size_t i=size_t(y)*grid.width+x;
         if (heat[i]<=0.f) continue;
         geometry_msgs::Point point;
@@ -284,6 +317,13 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         collision_.reset(new CollisionDetection);
         collision_->init(nh,disable_esdf);
         collision_->setMap(sdf_map_);
+        sim_local_observation_ = astar_sando_heatmap_ && simulation_ && !gazebo_sim_;
+        if (sim_local_observation_) {
+            sim_observation_half_extent_ = sdf_map_->getLocalUpdateRange().head<2>();
+            if (!collision_->usesProjectedStaticMap() || !sim_observation_half_extent_.allFinite() ||
+                (sim_observation_half_extent_.array() <= 0.).any())
+                throw std::invalid_argument("Lightweight SANDO simulation requires projected occupancy and a positive local map range");
+        }
         if(astar_sando_heatmap_)
             ROS_INFO("[SANDO A*] Heat map enabled; ESDF computation %s",
                      disable_esdf?"disabled (projected 2D occupancy)":"enabled");
@@ -1330,13 +1370,27 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         return moving;
     }
 
+    CollisionDetection::ObservationWindow PlannerManager::observationWindow(
+        const Eigen::Vector2d& center, bool allow_unknown) const
+    {
+        return {Eigen::AlignedBox2d(center - sim_observation_half_extent_,
+            center + sim_observation_half_extent_), allow_unknown};
+    }
+
+    bool PlannerManager::snapshotGlobalReference(Astar::GlobalReferenceQuery& query) const
+    {
+        const auto window = observationWindow(query.start, true);
+        return astar_finder_->snapshotGlobalReference(query, sim_local_observation_ ? &window : nullptr);
+    }
+
     ConvexCorridor::Result PlannerManager::updateAndPublishConvexCorridorLocked(
         const Eigen::Vector3d& current_pose, PedestrianFrameToken* used_frame,
         std::vector<Eigen::Vector2d>* pending_route, const ros::Time& schedule_epoch,
-        ConvexCorridor::TimeLayers* timed)
+        ConvexCorridor::TimeLayers* timed, ConvexCorridor::Polygon* observed_reference)
     {
         ConvexCorridor::Result result;
         if(timed)*timed=ConvexCorridor::TimeLayers();
+        if(observed_reference)observed_reference->clear();
         // Caller holds the observation transaction mutex through MPPI/execution.
         if (used_frame) *used_frame = {pedestrian_generation_, pedestrians_enabled_,
                                       pedestrian_header_.stamp, pedestrian_receipt_};
@@ -1377,11 +1431,15 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         Eigen::Vector2d lo = reference_path.front(), hi = lo;
         for (const auto& p : reference_path) { lo = lo.cwiseMin(p); hi = hi.cwiseMax(p); }
         const double radius = convex_corridor_->getConfig().local_radius;
+        const auto observation = observationWindow(current_pose.head<2>());
+        const auto* window = sim_local_observation_ ? &observation : nullptr;
+        const auto padding = Eigen::Vector2d::Constant(radius).eval();
+        const Eigen::Vector2d grid_lo = window ? window->bounds.min() : (lo-padding).eval();
+        const Eigen::Vector2d grid_hi = window ? window->bounds.max() : (hi+padding).eval();
         Eigen::Vector2i size;
         std::string reason;
-        if (!collision_->getStaticCorridorGrid(lo-Eigen::Vector2d::Constant(radius),
-                hi+Eigen::Vector2d::Constant(radius), grid.origin, grid.resolution,
-                size, grid.blocked, reason, &corridor_map_revision_)) {
+        if (!collision_->getStaticCorridorGrid(grid_lo, grid_hi, grid.origin, grid.resolution,
+                size, grid.blocked, reason, &corridor_map_revision_, window)) {
             result.failure_reason = ConvexCorridor::FailureReason::UNSUPPORTED_BACKEND;
             result.failure_position = reference_path.front();
             result.failure_position_valid = true;
@@ -1407,16 +1465,27 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                 }
                 if(refreshGlobalRouteLocked(current_pose,*pending_route,schedule_epoch)) {
                     reference_path=ConvexCorridor::referencePath(*pending_route,0,current_pose.head<2>(),corridor_planning_length_);
-                    lo=reference_path.front();hi=lo;
-                    for(const auto& p:reference_path){lo=lo.cwiseMin(p);hi=hi.cwiseMax(p);}
-                    if(!collision_->getStaticCorridorGrid(lo-Eigen::Vector2d::Constant(radius),
-                            hi+Eigen::Vector2d::Constant(radius),grid.origin,grid.resolution,size,grid.blocked,reason,&corridor_map_revision_)) {
-                        global_replan_reason_="REBUILD_FAILED";
-                        result.failure_reason=ConvexCorridor::FailureReason::UNSUPPORTED_BACKEND;
-                        publishConvexCorridorLocked(result);return result;
+                    if (!window) {
+                        lo=reference_path.front();hi=lo;
+                        for(const auto& p:reference_path){lo=lo.cwiseMin(p);hi=hi.cwiseMax(p);}
+                        if(!collision_->getStaticCorridorGrid(lo-padding,hi+padding,grid.origin,grid.resolution,
+                                size,grid.blocked,reason,&corridor_map_revision_)) {
+                            global_replan_reason_="REBUILD_FAILED";
+                            result.failure_reason=ConvexCorridor::FailureReason::UNSUPPORTED_BACKEND;
+                            publishConvexCorridorLocked(result);return result;
+                        }
+                        grid.width=size.x();grid.height=size.y();
                     }
-                    grid.width=size.x();grid.height=size.y();
                 }
+            }
+            if (window) {
+                clipReferenceToObservedGrid(reference_path, grid, config.clearance);
+                if (reference_path.size() < 2) {
+                    result.failure_reason = ConvexCorridor::FailureReason::NO_PROGRESS;
+                    publishConvexCorridorLocked(result);
+                    return result;
+                }
+                if (observed_reference) *observed_reference = reference_path;
             }
             const auto firi_started=std::chrono::steady_clock::now();
             corridor_geometry_epoch_=ros::Time::now();
@@ -1534,11 +1603,11 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         const auto began=std::chrono::steady_clock::now();
         const auto deadline=began+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(budget));
         Astar::GlobalReferenceQuery query;
-        if(!astar_finder_->snapshotGlobalReference(query)) {
+        query.start=pose.head<2>();query.goal=end_pt_;
+        if(!snapshotGlobalReference(query)) {
             if(!ready)global_replan_reason_="NO_PATH";
             return ready;
         }
-        query.start=pose.head<2>();query.goal=end_pt_;
         populateGlobalReferenceForecastLocked(query,now);
         GlobalRouteResult metadata;metadata.revision=global_route_revision_;metadata.dynamic=pedestrians_enabled_;
         metadata.stamp=pedestrian_header_.stamp;metadata.receipt=pedestrian_receipt_;metadata.requested=now;
@@ -1552,8 +1621,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             [query=std::move(query),metadata,deadline,worker_hook]() mutable {
                 if(worker_hook)worker_hook();
                 metadata.search=Astar::evaluateGlobalReference(query,deadline);
-                metadata.heatmap=makeSandoHeatmapMarker(query.grid,std::move(metadata.search.heatmap),
-                    query.start,metadata.requested);
+                metadata.heatmap=makeSandoHeatmapMarker(query,std::move(metadata.search.heatmap),metadata.requested);
                 return metadata;
             });
         if(!ready && global_replan_reason_=="NOT_NEEDED")global_replan_reason_="SEARCHING";
@@ -1786,11 +1854,20 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             lo.array()-=path_length;hi.array()+=path_length;
         } else for(const auto& p:path){lo=lo.cwiseMin(p);hi=hi.cwiseMax(p);}
         const auto padding=Eigen::Vector2d::Constant(config.local_radius).eval();
+        const auto observation = observationWindow(pose.head<2>());
+        const auto* window = sim_local_observation_ ? &observation : nullptr;
+        const Eigen::Vector2d grid_lo = window ? window->bounds.min() : (lo-padding).eval();
+        const Eigen::Vector2d grid_hi = window ? window->bounds.max() : (hi+padding).eval();
         ConvexCorridor::Grid grid;Eigen::Vector2i size;std::string reason;
-        if(!collision_->getStaticCorridorGrid(lo-padding,hi+padding,grid.origin,grid.resolution,size,grid.blocked,reason)) {
+        if(!collision_->getStaticCorridorGrid(grid_lo,grid_hi,grid.origin,grid.resolution,
+                size,grid.blocked,reason,nullptr,window)) {
             publishCorridorPreviewLocked(nullptr);return;
         }
         grid.width=size.x();grid.height=size.y();
+        if (window) {
+            clipReferenceToObservedGrid(path, grid, config.clearance);
+            if (path.size() < 2) {publishCorridorPreviewLocked(nullptr);return;}
+        }
         const bool dynamic=pedestrians_enabled_;
         const ros::Time created=ros::Time::now();
         if(dynamic && (!pedestrianDataValid(created) || pedestrian_geometry_.size()!=pedestrian_observations_.size())) {
@@ -2849,13 +2926,13 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         if(planner_==3 && astar_sando_heatmap_) {
             const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(200);
             Astar::GlobalReferenceQuery query;
-            if(!astar_finder_->snapshotGlobalReference(query))return false;
             query.start=start_pt_;
             query.goal=end_pt_;
+            if(!snapshotGlobalReference(query))return false;
             const auto epoch=ros::Time::now();
             populateGlobalReferenceForecastLocked(query,epoch);
             auto result=Astar::evaluateGlobalReference(query,deadline);
-            if(auto marker=makeSandoHeatmapMarker(query.grid,std::move(result.heatmap),query.start,epoch))
+            if(auto marker=makeSandoHeatmapMarker(query,std::move(result.heatmap),epoch))
                 sando_heatmap_pub_.publish(marker);
             if(result.status!=Astar::RecoveryStatus::FOUND) {
                 ROS_WARN_THROTTLE(1., "[SANDO A*] Initial route unavailable (status=%d, %.1f ms)",
@@ -3375,6 +3452,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         ros::Time prediction_epoch;
         double total_firi_seconds=std::numeric_limits<double>::quiet_NaN(),total_mppi_seconds=0.,candidate_search_seconds=0.;
         std::string rejected_candidate;
+        ConvexCorridor::Polygon observed_reference;
         const auto route_checks_started=std::chrono::steady_clock::now();
         for(int attempt=0;attempt<2;++attempt) {
             double original_budget=0.;
@@ -3387,7 +3465,8 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             transaction_diag_[13]=std::numeric_limits<double>::quiet_NaN();
             convex_corridor_result=updateAndPublishConvexCorridorLocked(corridor_pose,&captured_frame,
                 attempt==0?&pending_route:nullptr,schedule_epoch,
-                mpc_timed_corridor_enabled_?&planning_preview.timed:nullptr);
+                mpc_timed_corridor_enabled_?&planning_preview.timed:nullptr,
+                sim_local_observation_?&observed_reference:nullptr);
             if(attempt==1) {
                 auto config=convex_corridor_->getConfig();config.max_seconds=original_budget;convex_corridor_->setConfig(config);
             }
@@ -3416,15 +3495,17 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             }
             const auto mppi_started=std::chrono::steady_clock::now();
             Eigen::Vector3d planning_goal=mpc_sim_goal_;
-            if(!pending_route.empty()) {
-                const auto target=ConvexCorridor::referencePath(pending_route,0,current_com.head<2>(),lookahead_dist_);
-                planning_goal=Eigen::Vector3d(target.back().x(),target.back().y(),0.);
-                mpc_controller_->resetWarmStart();
+            if (!observed_reference.empty() || !pending_route.empty()) {
+                const auto& reference = observed_reference.empty() ? pending_route : observed_reference;
+                const auto target=ConvexCorridor::referencePath(reference,0,current_com.head<2>(),lookahead_dist_);
+                if (!target.empty()) planning_goal=Eigen::Vector3d(target.back().x(),target.back().y(),0.);
             }
+            if (!pending_route.empty()) mpc_controller_->resetWarmStart();
             std::vector<Eigen::Vector2d> seed_reference;
             if(convex_corridor_result.feasible) {
-                seed_reference=ConvexCorridor::referencePath(pending_route.empty()?global_waypoints_:pending_route,
-                    pending_route.empty()?global_wp_idx_:0,current_com.head<2>(),corridor_planning_length_);
+                seed_reference = !observed_reference.empty() ? std::move(observed_reference) :
+                    ConvexCorridor::referencePath(pending_route.empty()?global_waypoints_:pending_route,
+                        pending_route.empty()?global_wp_idx_:0,current_com.head<2>(),corridor_planning_length_);
                 mpc_controller_->seedReference(*lfpc_model_,seed_reference);
             }
             std::unique_ptr<plan_manage::MppiReplayInput> snapshot;

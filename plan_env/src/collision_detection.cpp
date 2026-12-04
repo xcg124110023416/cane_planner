@@ -860,7 +860,8 @@ bool CollisionDetection::isTraversable(double x, double y) {
     bool CollisionDetection::getStaticCorridorGrid(
         const Eigen::Vector2d& lower, const Eigen::Vector2d& upper,
         Eigen::Vector2d& origin, double& resolution, Eigen::Vector2i& size,
-        std::vector<uint8_t>& blocked, std::string& reason, MapRevision* revision)
+        std::vector<uint8_t>& blocked, std::string& reason, MapRevision* revision,
+        const ObservationWindow* observation, Eigen::AlignedBox2i* observed_cells)
     {
         auto lock = !hasStaticGlobalMap() && sdf_map_ ? sdf_map_->lockDistanceMap() : std::unique_lock<std::mutex>();
         blocked.clear();
@@ -869,7 +870,11 @@ bool CollisionDetection::isTraversable(double x, double y) {
             (upper.array() <= lower.array()).any() ||
             lower.cwiseAbs().maxCoeff() > 10000. || upper.cwiseAbs().maxCoeff() > 10000.) return false;
         Eigen::Vector2d base, extent;
-        const bool projected = !static_global_esdf_ready_ && static_global_map_ready_;
+        const bool projected = usesProjectedStaticMap();
+        if (observation && !projected) {
+            reason = "OBSERVATION_REQUIRES_PROJECTED_MAP";
+            return false;
+        }
         if (static_global_esdf_ready_) {
             resolution = global_esdf_resolution_;
             base = global_esdf_origin_.head<2>();
@@ -895,22 +900,45 @@ bool CollisionDetection::isTraversable(double x, double y) {
         if (!base.allFinite() || !extent.allFinite() || !std::isfinite(resolution) || resolution < .01) return false;
         const Eigen::Vector2d lo = lower.cwiseMax(base), hi = upper.cwiseMin(base + extent);
         if ((hi.array() <= lo.array()).any()) { reason = "OUT_OF_MAP"; return false; }
-        const Eigen::Vector2i first = ((lo-base)/resolution).array().floor().cast<int>();
-        const Eigen::Vector2i last = ((hi-base)/resolution).array().ceil().cast<int>();
+        Eigen::Vector2i first = ((lo-base)/resolution).array().floor().cast<int>();
+        Eigen::Vector2i last = ((hi-base)/resolution).array().ceil().cast<int>();
+        Eigen::Vector2i observed_first = first, observed_last = last;
+        if (observation) {
+            const auto& window = observation->bounds;
+            if (!window.min().allFinite() || !window.max().allFinite()) return false;
+            const Eigen::Vector2d window_lo = window.min().cwiseMax(base);
+            const Eigen::Vector2d window_hi = window.max().cwiseMin(base + extent);
+            if ((window_hi.array() <= window_lo.array()).any()) {
+                reason = "OBSERVATION_OUT_OF_MAP";
+                return false;
+            }
+            // Only whole cells inside the observation window carry map data.
+            last = last.cwiseMin(static_size_);
+            observed_first = first.cwiseMax((((window_lo-base)/resolution).array()-1e-9).ceil().cast<int>().matrix());
+            observed_last = last.cwiseMin((((window_hi-base)/resolution).array()+1e-9).floor().cast<int>().matrix());
+            if ((observed_last.array() <= observed_first.array()).any()) {
+                reason = "OBSERVATION_EMPTY";
+                return false;
+            }
+            if (!observation->allow_unknown) {
+                first = observed_first;
+                last = observed_last;
+            }
+        }
         size = last-first; origin = base+resolution*first.cast<double>();
         if ((size.array() <= 0).any() || resolution*size.maxCoeff()>100. ||
             static_cast<int64_t>(size.x())*size.y()>1000000) { reason = "GRID_BUDGET"; return false; }
-        blocked.assign(static_cast<size_t>(size.x())*size.y(), 1);
+        blocked.assign(static_cast<size_t>(size.x())*size.y(), observation && observation->allow_unknown ? 0 : 1);
         if (projected) {
             // The crop already aligns with the source cells. Read their masks directly.
             // Keep any padding from rounding at the upper boundary blocked.
-            const Eigen::Vector2i in_map = last.cwiseMin(static_size_) - first;
+            const Eigen::Vector2i in_map = observed_last.cwiseMin(static_size_);
             const size_t source_stride = static_size_.y();
-            for (int y = 0; y < in_map.y(); ++y) {
-                size_t source = first.x() * source_stride + first.y() + y;
-                const size_t row = y * size.x();
-                for (int x = 0; x < in_map.x(); ++x, source += source_stride) {
-                    blocked[row + x] = projectedCellBlocked(source, static_inflated_,
+            for (int y = observed_first.y(); y < in_map.y(); ++y) {
+                size_t source = observed_first.x() * source_stride + y;
+                const size_t row = (y - first.y()) * size.x();
+                for (int x = observed_first.x(); x < in_map.x(); ++x, source += source_stride) {
+                    blocked[row + x - first.x()] = projectedCellBlocked(source, static_inflated_,
                         static_known_inflated_, static_require_known_region_);
                 }
             }
@@ -922,6 +950,9 @@ bool CollisionDetection::isTraversable(double x, double y) {
                     ? isStaticTraversable(p.x(), p.y()) : isTraversable(p.x(), p.y());
                 blocked[y*size.x()+x] = free ? 0 : 1;
             }
+        }
+        if (observed_cells && observation) {
+            *observed_cells = Eigen::AlignedBox2i(observed_first - first, observed_last - first);
         }
         if (revision) *revision = staticMapRevisionUnlocked();
         reason = "OK"; return true;

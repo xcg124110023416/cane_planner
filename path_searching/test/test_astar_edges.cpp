@@ -620,3 +620,56 @@ TEST(AstarGlobalReference, SandoHeatAllowsHotCellsButCannotCrossOccupiedCells) {
     for(int y=28;y<=31;++y)query.grid.blocked[y*query.grid.width+30]=1;
     EXPECT_EQ(Astar::RecoveryStatus::NO_PATH,searchCrossing(query).status);
 }
+
+TEST(AstarGlobalReference, MovingObservationWindowRevealsWallBeforeReplan) {
+    ConvexCorridor::Grid truth;
+    truth.origin = {-5., -5.};
+    truth.resolution = .1;
+    truth.width = 150;
+    truth.height = 100;
+    truth.blocked.assign(truth.width * truth.height, 0);
+    for (int y = 40; y < 60; ++y) truth.blocked[y * truth.width + 90] = 1;
+    Astar astar;
+    AstarEdgeTestAccess::init(astar, truth);
+    auto collision = StaticMpcTestAccess::map(truth);
+    astar.setCollision(collision);
+
+    Astar::GlobalReferenceQuery query;
+    query.start = {0., 0.};
+    query.goal = {9., 0.};
+    query.sando_heatmap = true;
+    CollisionDetection::ObservationWindow window{Eigen::AlignedBox2d(
+        Eigen::Vector2d(-3., -3.), Eigen::Vector2d(3., 3.)), true};
+    ASSERT_TRUE(astar.snapshotGlobalReference(query, &window));
+    EXPECT_EQ(query.observed_cells.min(), Eigen::Vector2i(20, 20));
+    EXPECT_EQ(query.observed_cells.max(), Eigen::Vector2i(80, 80));
+    EXPECT_EQ(query.grid.blocked[50 * truth.width + 90], 0);
+    auto result = Astar::evaluateGlobalReference(query, std::chrono::steady_clock::now() + std::chrono::seconds(1));
+    ASSERT_EQ(result.status, Astar::RecoveryStatus::FOUND);
+    ASSERT_EQ(result.path.back(), query.goal);
+    for (const auto& point : result.path) EXPECT_NEAR(point.y(), 0., 1e-9);
+
+    query.start.x() = 2.;
+    window.bounds.translate(Eigen::Vector2d(2., 0.));
+    ASSERT_TRUE(astar.snapshotGlobalReference(query, &window));
+    EXPECT_EQ(query.observed_cells.min(), Eigen::Vector2i(40, 20));
+    EXPECT_EQ(query.observed_cells.max(), Eigen::Vector2i(100, 80));
+    EXPECT_EQ(query.grid.blocked[50 * truth.width + 90], 1);
+    result = Astar::evaluateGlobalReference(query, std::chrono::steady_clock::now() + std::chrono::seconds(1));
+    ASSERT_EQ(result.status, Astar::RecoveryStatus::FOUND);
+    EXPECT_EQ(result.path.back(), query.goal);
+    EXPECT_TRUE(std::any_of(result.path.begin(), result.path.end(),
+        [](const Eigen::Vector2d& point) { return std::abs(point.y()) > 1.; }));
+
+    window.allow_unknown = false;
+    Eigen::Vector2d origin;
+    Eigen::Vector2i size;
+    double resolution;
+    std::vector<uint8_t> blocked;
+    std::string reason;
+    ASSERT_TRUE(collision->getStaticCorridorGrid({-5., -5.}, {10., 5.}, origin, resolution, size,
+        blocked, reason, nullptr, &window));
+    EXPECT_TRUE(origin.isApprox(truth.origin + resolution * query.observed_cells.min().cast<double>()));
+    EXPECT_EQ(size, query.observed_cells.sizes());
+    EXPECT_EQ(blocked[30 * size.x() + 50], 1);
+}

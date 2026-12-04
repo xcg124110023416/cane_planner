@@ -67,6 +67,7 @@ public:
   void resetBuffer(const Eigen::Vector3d& min, const Eigen::Vector3d& max);
 
   void getRegion(Eigen::Vector3d& ori, Eigen::Vector3d& size);
+  Eigen::Vector3d getLocalUpdateRange() const;
   void getBox(Eigen::Vector3d& bmin, Eigen::Vector3d& bmax);
   void getUpdatedBox(Eigen::Vector3d& bmin, Eigen::Vector3d& bmax, bool reset = false);
   double getResolution();

@@ -184,14 +184,16 @@ public:
 };
 }
 
-bool Astar::snapshotGlobalReference(GlobalReferenceQuery& q) const {
+bool Astar::snapshotGlobalReference(GlobalReferenceQuery& q,
+    const CollisionDetection::ObservationWindow* observation) const {
     if(!collision_)return false;
     q.lower=origin_;q.upper=map_max_2d_;q.resolution=resolution_;
     q.clearance=corridor_edge_clearance_;q.weight=w_clearance_;q.sigma=clearance_sigma_;
     q.allocate_num=allocate_num_;
     Eigen::Vector2i size;std::string reason;const auto began=std::chrono::steady_clock::now();
+    q.observed_cells.setEmpty();
     if(!collision_->getStaticCorridorGrid(q.lower,q.upper,q.grid.origin,q.grid.resolution,
-        size,q.grid.blocked,reason))return false;
+        size,q.grid.blocked,reason,nullptr,observation,&q.observed_cells))return false;
     q.grid.width=size.x();q.grid.height=size.y();
     q.grid_seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
     return true;
