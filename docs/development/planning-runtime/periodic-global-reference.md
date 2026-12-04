@@ -61,6 +61,16 @@ heat to each grid cell. The A* edge cost uses the destination cell's heat. This
 mode skips the search-scoped comfort distance field and defaults to the projected
 occupancy map with ESDF computation disabled. [Launch command and details](../../../README.md#sando-热力图-a-实验)
 
+Lightweight SANDO simulation reads the projected static cells inside the
+configured local map update range. Initial and background A* keep the map
+extent and goal, assuming cells beyond that window are free. The heatmap
+marker uses the exact observed cell indices saved with the search snapshot.
+FIRI uses the same range at its planning pose and clips the continuous
+reference prefix to the grid edge. Execution retains the admitted corridor
+and checks sampled positions against the current window. Each window is
+centered on the pose used to construct it. The PCD supplies a range-limited
+snapshot, without ray occlusion or observation history.
+
 One selected static-grid snapshot, one search-scoped comfort field and cached
 point/segment certificates.
 Occupancy prefix sums may skip an AABB only when every covered

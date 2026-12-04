@@ -167,7 +167,12 @@ namespace cane_planner
         double global_replan_period_ = .2;
         double astar_pedestrian_weight_ = 4.;
         bool astar_sando_heatmap_ = false;
+        bool sim_local_observation_ = false;
+        Eigen::Vector2d sim_observation_half_extent_ = Eigen::Vector2d::Zero();
         ros::Publisher sando_heatmap_pub_;
+        CollisionDetection::ObservationWindow observationWindow(const Eigen::Vector2d& center,
+            bool allow_unknown = false) const;
+        bool snapshotGlobalReference(Astar::GlobalReferenceQuery& query) const;
         void populateGlobalReferenceForecastLocked(Astar::GlobalReferenceQuery& query, const ros::Time& epoch);
         ros::Time last_global_replan_, next_global_replan_;
         struct GlobalRouteResult {
@@ -406,7 +411,8 @@ namespace cane_planner
                                              PedestrianFrameToken* used_frame = nullptr,
                                              std::vector<Eigen::Vector2d>* pending_route = nullptr,
                                              const ros::Time& schedule_epoch = ros::Time(),
-                                             ConvexCorridor::TimeLayers* timed = nullptr);
+                                             ConvexCorridor::TimeLayers* timed = nullptr,
+                                             ConvexCorridor::Polygon* observed_reference = nullptr);
         void publishConvexCorridorLocked(const ConvexCorridor::Result& result);
         void publishTimedCollisionLocked(const ros::Time& epoch, bool show_plan, double observation_age = -1.);
         void publishSelectedFootstepsLocked(const ros::Time& epoch, bool show_plan);

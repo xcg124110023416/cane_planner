@@ -133,7 +133,7 @@ roslaunch plan_manage sim_kin_replan.launch planner:=3 use_pedestrians:=true \
 
 使用二维静态占用地图时，RViz 默认显示静态障碍、全局路径、选中局部轨迹、当前人杖轮廓和行人。**MPC_CorridorPreview** 显示五层彩色走廊和橙色行人扫掠区域，**MPC_TimedPlan** 显示沿选中轨迹预测的人杖凸包及同一时刻的行人凸包，**MPC_SelectedFootsteps** 显示这条轨迹的左右落脚点。
 
-默认开启的 **Astar_SandoHeatmap** 显示每轮搜索时以人杖为中心的 6 × 6 米热度窗口。A* 在全图上计算热度和搜索路径，发布时只取窗口范围内的热度格。颜色由蓝到黄再到红表示经过代价逐渐增大。热力图话题为 `/astar/sando_heatmap`，类型为 `visualization_msgs/Marker`。
+轻量 SANDO 仿真默认按局部地图的 X、Y 更新范围，从当前人杖位置读取 PCD 栅格。默认向两侧各取 5.5 米，即 11 × 11 米。A* 保持原终点，窗口外的格子暂按空闲处理。时空走廊和执行使用同一局部范围，参考线延伸到窗口外时，走廊取窗口内的连续前缀。**Astar_SandoHeatmap** 只发布 A* 本轮读取的窗口内的热度格，颜色由蓝到黄再到红表示经过代价逐渐增大。RViz 的静态地图图层显示场景全貌，可以对照观察新障碍何时影响路线。
 
 SANDO 仿真默认使用横切面目标。沿参考线向前取 1.2 m，范围不足时在参考段末端取横截面。候选按预计通过时间，计算到对应层区间左右边界的距离 `L` 和 `R`，用 `(|L-R|/(L+R))⁴` 衡量横向偏靠程度。该代价由 `mpc_timed_goal_balance_weight`（默认 1.0）独立加权，区间外仍按越界距离计入目标代价。可用 `mpc_lookahead_dist` 修改前视距离，追加 `mpc_timed_goal_balance_weight:=0` 单独关闭这项代价，或用 `mpc_timed_goal_section_enable:=false` 恢复原追逐点。[局部优化约束](docs/development/planning-runtime/lfpc-mppi.md#time-layered-corridor)
 

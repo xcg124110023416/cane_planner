@@ -655,6 +655,10 @@ void SDFMap::clearAndInflateLocalMap() {
   }
 }
 
+Eigen::Vector3d SDFMap::getLocalUpdateRange() const {
+  return mp_->local_update_range_;
+}
+
 double SDFMap::getResolution() {
   return mp_->resolution_;
 }

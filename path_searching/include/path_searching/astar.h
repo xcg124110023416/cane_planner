@@ -192,6 +192,7 @@ namespace cane_planner
     // Complete value snapshot. Evaluation never reads an Astar or live map.
     struct GlobalReferenceQuery {
       ConvexCorridor::Grid grid;
+      Eigen::AlignedBox2i observed_cells; // half-open indices when simulating local observation
       Eigen::Vector2d lower, upper, start, goal;
       std::vector<std::vector<Eigen::Vector2d>> obstacles;
       // Velocities in obstacle order. Polygons are already at the request epoch.
@@ -203,7 +204,8 @@ namespace cane_planner
       int allocate_num=0;
       double grid_seconds=0.;
     };
-    bool snapshotGlobalReference(GlobalReferenceQuery&) const;
+    bool snapshotGlobalReference(GlobalReferenceQuery&,
+        const CollisionDetection::ObservationWindow* observation = nullptr) const;
     static RecoveryResult evaluateGlobalReference(const GlobalReferenceQuery&,
         std::chrono::steady_clock::time_point deadline);
     // Spatial guidance only: the caller must check the resulting timed trajectory.
