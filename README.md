@@ -131,7 +131,9 @@ roslaunch plan_manage sim_kin_replan.launch planner:=3 use_pedestrians:=true \
 
 首次和周期 A* 都用热力图给参考路径打分。墙壁和行人当前身体框不可穿越，行人未来位置和墙边的热度提高经过代价。行人预测仍取 MPPI 的时长，A* 路线作为现有五层走廊的参考。默认从仿真使用的 PCD 读取二维静态占用格，关闭局部三维 ESDF 更新和静态距离场计算。此模式用于已知地图的轻量仿真。用 `planner3_disable_esdf:=false use_static_global_map:=true` 可在同一二维占用地图上保留 ESDF 更新做对照。[热力图实现说明](docs/PLANNER3_SANDO_MIGRATION_REVIEW.md#热力图-a-前端)
 
-在 RViz 勾选 **Astar_SandoHeatmap**，设置终点后即可看到 A* 实际用过的热度栅格。颜色由蓝到黄再到红，表示经过代价逐渐增大。话题为 `/astar/sando_heatmap`，类型为 `visualization_msgs/Marker`。
+使用二维静态占用地图时，RViz 默认显示静态障碍、全局路径、选中局部轨迹、当前人杖轮廓和行人。**MPC_CorridorPreview** 显示五层彩色走廊和橙色行人扫掠区域，**MPC_TimedPlan** 显示沿选中轨迹预测的人杖凸包及同一时刻的行人凸包，**MPC_SelectedFootsteps** 显示这条轨迹的左右落脚点。
+
+默认开启的 **Astar_SandoHeatmap** 显示每轮搜索时以人杖为中心的 6 × 6 米热度窗口。A* 在全图上计算热度和搜索路径，发布时只取窗口范围内的热度格。颜色由蓝到黄再到红表示经过代价逐渐增大。热力图话题为 `/astar/sando_heatmap`，类型为 `visualization_msgs/Marker`。
 
 SANDO 仿真默认使用横切面目标。沿参考线向前取 1.2 m，范围不足时在参考段末端取横截面。候选按预计通过时间，计算到对应层区间左右边界的距离 `L` 和 `R`，用 `(|L-R|/(L+R))⁴` 衡量横向偏靠程度。该代价由 `mpc_timed_goal_balance_weight`（默认 1.0）独立加权，区间外仍按越界距离计入目标代价。可用 `mpc_lookahead_dist` 修改前视距离，追加 `mpc_timed_goal_balance_weight:=0` 单独关闭这项代价，或用 `mpc_timed_goal_section_enable:=false` 恢复原追逐点。[局部优化约束](docs/development/planning-runtime/lfpc-mppi.md#time-layered-corridor)
 

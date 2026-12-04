@@ -34,9 +34,17 @@ ros::Time nextPeriodicDeadline(const ros::Time& phase,const ros::Time& now,doubl
 }
 
 visualization_msgs::MarkerPtr makeSandoHeatmapMarker(const ConvexCorridor::Grid& grid,
-                                                   std::vector<float> heat, const ros::Time& stamp)
+                                                   std::vector<float> heat, const Eigen::Vector2d& center,
+                                                   const ros::Time& stamp)
 {
     if (heat.empty()) return {};
+    // Crop the display to cell centers in a 6 m square about the search start.
+    const double half_width_cells=3.0/grid.resolution;
+    const Eigen::Array2d center_index=(center-grid.origin).array()/grid.resolution-.5;
+    const Eigen::Array2d grid_size(grid.width,grid.height);
+    const Eigen::Array2i first=(center_index-half_width_cells).ceil().max(0.).min(grid_size).cast<int>();
+    const Eigen::Array2i end=(center_index+half_width_cells).ceil().max(0.).min(grid_size).cast<int>();
+
     auto marker=boost::make_shared<visualization_msgs::Marker>();
     marker->header.frame_id="world";
     marker->header.stamp=stamp;
@@ -48,11 +56,12 @@ visualization_msgs::MarkerPtr makeSandoHeatmapMarker(const ConvexCorridor::Grid&
     marker->scale.z=.01;
     marker->color.a=.65;
     marker->lifetime=ros::Duration(.6);
-    for (size_t i=0;i<heat.size();++i) {
+    for (int y=first.y();y<end.y();++y) for (int x=first.x();x<end.x();++x) {
+        const size_t i=size_t(y)*grid.width+x;
         if (heat[i]<=0.f) continue;
         geometry_msgs::Point point;
-        point.x=grid.origin.x()+(i%grid.width+.5)*grid.resolution;
-        point.y=grid.origin.y()+(i/grid.width+.5)*grid.resolution;
+        point.x=grid.origin.x()+(x+.5)*grid.resolution;
+        point.y=grid.origin.y()+(y+.5)*grid.resolution;
         point.z=.06;
         marker->points.push_back(point);
         // Fixed scale across frames: reachable heat (.2) plus tube heat (1.0).
@@ -1543,7 +1552,8 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             [query=std::move(query),metadata,deadline,worker_hook]() mutable {
                 if(worker_hook)worker_hook();
                 metadata.search=Astar::evaluateGlobalReference(query,deadline);
-                metadata.heatmap=makeSandoHeatmapMarker(query.grid,std::move(metadata.search.heatmap),metadata.requested);
+                metadata.heatmap=makeSandoHeatmapMarker(query.grid,std::move(metadata.search.heatmap),
+                    query.start,metadata.requested);
                 return metadata;
             });
         if(!ready && global_replan_reason_=="NOT_NEEDED")global_replan_reason_="SEARCHING";
@@ -2845,7 +2855,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             const auto epoch=ros::Time::now();
             populateGlobalReferenceForecastLocked(query,epoch);
             auto result=Astar::evaluateGlobalReference(query,deadline);
-            if(auto marker=makeSandoHeatmapMarker(query.grid,std::move(result.heatmap),epoch))
+            if(auto marker=makeSandoHeatmapMarker(query.grid,std::move(result.heatmap),query.start,epoch))
                 sando_heatmap_pub_.publish(marker);
             if(result.status!=Astar::RecoveryStatus::FOUND) {
                 ROS_WARN_THROTTLE(1., "[SANDO A*] Initial route unavailable (status=%d, %.1f ms)",

@@ -134,6 +134,17 @@ public:
         c.static_require_known_region_ = true;
         ASSERT_TRUE(c.getStaticCorridorGrid(Eigen::Vector2d(0,0),Eigen::Vector2d(1,1),origin,res,size,blocked,reason));
         EXPECT_EQ(blocked[1*4+2],1);
+
+        c.static_origin_ = Eigen::Vector2d(-5., -2.);
+        c.static_map_resolution_ = .1;
+        c.static_map_inv_resolution_ = 10.;
+        CollisionDetection::MapRevision revision{99, 99};
+        ASSERT_TRUE(c.getStaticCorridorGrid({-4.86, -1.88}, {-4.5, -1.72}, origin, res, size, blocked, reason, &revision));
+        EXPECT_EQ(origin, Eigen::Vector2d(-4.9, -1.9));
+        EXPECT_EQ(size, Eigen::Vector2i(4, 2));
+        EXPECT_EQ(blocked, (std::vector<uint8_t>{1, 1, 0, 1, 0, 0, 0, 1}));
+        EXPECT_EQ(revision, c.getStaticMapRevision());
+
         c.static_global_esdf_ready_ = true;
         c.global_esdf_origin_ = Eigen::Vector3d(0,0,-1);
         c.global_esdf_size_ = Eigen::Vector3i(4,4,12);

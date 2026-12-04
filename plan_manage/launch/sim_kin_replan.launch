@@ -33,7 +33,6 @@
     <arg name="planner" default="2"/>  <!-- A*:1, kinodynamic:2, LFPC-MPPI:3, kinematic MPPI:4 -->
     <arg name="mpc_lookahead_dist" default="$(eval 1.2 if arg('planner') == 3 and arg('astar_sando_heatmap') and arg('mpc_timed_corridor_enable') and arg('mpc_timed_goal_section_enable') else 3.0)"/>
     <arg name="visualize" default="true"/>
-    <arg name="rviz_config" default="$(find plan_manage)/config/replan.rviz"/>
     <!-- MPC ablation switches for lightweight simulation. -->
     <arg name="mpc_w_risk" default="0.0"/>
     <arg name="mpc_enable_cpa" default="false"/>
@@ -79,6 +78,7 @@
     <arg name="planner3_disable_esdf" default="$(arg astar_sando_heatmap)"/>
     <arg name="use_static_global_map" default="$(arg planner3_disable_esdf)"/>
     <arg name="use_static_global_esdf" default="false"/>
+    <arg name="rviz_config" default="$(eval find('plan_manage') + ('/config/planner3_sando.rviz' if arg('planner') == 3 and arg('astar_sando_heatmap') and arg('use_static_global_map') and not arg('use_static_global_esdf') else '/config/replan.rviz'))"/>
     <arg name="static_map_pcd" default="$(find map_generator)/resource/office2_modify.pcd"/>
     <arg name="simulation_map_pcd" default="$(arg static_map_pcd)"/>
     <arg name="static_map_min_height" default="0.60"/>
