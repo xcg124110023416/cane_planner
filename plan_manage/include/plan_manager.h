@@ -165,9 +165,13 @@ namespace cane_planner
         double global_replan_seconds_ = 0.;
         double global_replan_period_ = .2;
         double astar_pedestrian_weight_ = 4.;
+        bool astar_sando_heatmap_ = false;
+        ros::Publisher sando_heatmap_pub_;
+        void populateGlobalReferenceForecastLocked(Astar::GlobalReferenceQuery& query, const ros::Time& epoch);
         ros::Time last_global_replan_, next_global_replan_;
         struct GlobalRouteResult {
             Astar::RecoveryResult search;
+            visualization_msgs::MarkerPtr heatmap;
             uint64_t revision=0;
             bool dynamic=false;
             ros::Time stamp, receipt, requested;

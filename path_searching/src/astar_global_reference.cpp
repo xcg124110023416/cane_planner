@@ -10,6 +10,68 @@ namespace {
 using V = Eigen::Vector2d;
 using Poly = std::vector<V>;
 
+// 2D adaptation of SANDO's HGP heat map. Near motion and predicted positions
+// are combined per pedestrian, then the hottest obstacle wins at each cell.
+bool buildSandoHeatmap(const Astar::GlobalReferenceQuery& query,
+                      std::chrono::steady_clock::time_point deadline, std::vector<float>& heat) {
+    const auto& grid=query.grid;
+    const double wall_radius=.5, tube_radius=.5;
+    heat.assign(grid.blocked.size(),0.f);
+    auto paint=[&](const V& lo,const V& hi,double radius,double strength,std::vector<float>& target) {
+        const V first=((lo-grid.origin-V::Constant(radius))/grid.resolution).array().floor()
+            .matrix().cwiseMax(V::Zero());
+        const V last=((hi-grid.origin+V::Constant(radius))/grid.resolution).array().floor()
+            .matrix().cwiseMin(V(grid.width-1,grid.height-1));
+        if((first.array()>last.array()).any())return true;
+        for(int y=int(first.y());y<=int(last.y());++y) {
+            if(std::chrono::steady_clock::now()>=deadline)return false;
+            for(int x=int(first.x());x<=int(last.x());++x) {
+                const size_t index=y*grid.width+x;
+                if(grid.blocked[index])continue;
+                const V point=grid.origin+grid.resolution*V(x+.5,y+.5);
+                const double distance=(lo-point).cwiseMax(point-hi).cwiseMax(V::Zero()).norm();
+                const double falloff=std::max(0.,1.-distance/radius);
+                target[index]=std::max(target[index],float(strength*falloff*falloff));
+            }
+        }
+        return true;
+    };
+    for(int y=0;y<grid.height;++y) {
+        if(std::chrono::steady_clock::now()>=deadline)return false;
+        for(int x=0;x<grid.width;++x) {
+            const int i=y*grid.width+x;
+            if(!grid.blocked[i])continue;
+            const bool boundary=(x>0 && !grid.blocked[i-1]) ||
+                (x+1<grid.width && !grid.blocked[i+1]) ||
+                (y>0 && !grid.blocked[i-grid.width]) ||
+                (y+1<grid.height && !grid.blocked[i+grid.width]);
+            if(!boundary)continue;
+            const V center=grid.origin+grid.resolution*V(x+.5,y+.5);
+            if(!paint(center,center,wall_radius,1.,heat))return false;
+        }
+    }
+    if(query.obstacles.empty())return true;
+    const double horizon=query.prediction_horizon;
+    const int samples=std::max(5,int(std::min(9.,std::ceil(horizon/.5)))+1);
+    const double decay_time=std::max(.001,.5*horizon);
+    std::vector<float> base(heat.size()),tube(heat.size());
+    for(size_t k=0;k<query.obstacles.size();++k) {
+        V lo=query.obstacles[k].front(),hi=lo;
+        for(const auto& p:query.obstacles[k]) {lo=lo.cwiseMin(p);hi=hi.cwiseMax(p);}
+        std::fill(base.begin(),base.end(),0.f);
+        std::fill(tube.begin(),tube.end(),0.f);
+        const double reach=.5*(hi-lo).maxCoeff()+.5*horizon;
+        if(!paint(lo,hi,reach,.2,base))return false;
+        for(int j=0;j<samples;++j) {
+            const double t=horizon*j/(samples-1);
+            const V shift=query.obstacle_velocities[k]*t;
+            if(!paint(lo+shift,hi+shift,tube_radius,std::exp(-t/decay_time),tube))return false;
+        }
+        for(size_t i=0;i<heat.size();++i)heat[i]=std::max(heat[i],std::min(2.f,base[i]+tube[i]));
+    }
+    return true;
+}
+
 class GlobalGeometry {
 public:
     Poly local;
@@ -151,18 +213,22 @@ Astar::RecoveryResult Astar::evaluateGlobalReference(const GlobalReferenceQuery&
     const double w_clearance_=q.weight,clearance_sigma_=q.sigma;
     const int allocate_num_=q.allocate_num;
     const auto& origin_=q.lower;const auto& map_max_2d_=q.upper;
+    std::vector<float> heat;
+    bool heatmap_complete=false;
     auto finish=[&](RecoveryStatus status) {
         result.status=status;result.seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
         if(status!=RecoveryStatus::FOUND)result.path.clear();
-        return result;
+        if(q.capture_heatmap && heatmap_complete)result.heatmap=std::move(heat);
+        return std::move(result);
     };
-    const bool has_forecast=q.pedestrian_weight>0. && !q.obstacle_velocities.empty();
+    const bool has_forecast=!q.sando_heatmap && q.pedestrian_weight>0. && !q.obstacle_velocities.empty();
+    const bool has_heat_forecast=q.sando_heatmap && !q.obstacles.empty();
     if(!start.allFinite() || !goal.allFinite() ||
        q.obstacles.size()>ConvexCorridor::kMaxPedestrians ||
        std::any_of(q.obstacles.begin(),q.obstacles.end(),[](const Poly& p){return !validRecoveryPolygon(p);}) ||
        !std::isfinite(q.pedestrian_weight) || q.pedestrian_weight<0. ||
-       (has_forecast && (q.obstacle_velocities.size()!=q.obstacles.size() ||
-        !std::isfinite(q.reference_speed) || q.reference_speed<=0. ||
+       ((has_forecast || has_heat_forecast) && (q.obstacle_velocities.size()!=q.obstacles.size() ||
+        (has_forecast && (!std::isfinite(q.reference_speed) || q.reference_speed<=0.)) ||
         !std::isfinite(q.prediction_horizon) || q.prediction_horizon<=0. ||
         std::any_of(q.obstacle_velocities.begin(),q.obstacle_velocities.end(),
                     [](const V& v){return !v.allFinite();}))) ||
@@ -198,7 +264,12 @@ Astar::RecoveryResult Astar::evaluateGlobalReference(const GlobalReferenceQuery&
         }
     }
     CorridorDistanceField field;
-    if(w_clearance_>0 && !field.build(geometry.origin,geometry.resolution,geometry.size,geometry.blocked))return finish(RecoveryStatus::NO_PATH);
+    if(q.sando_heatmap) {
+        if(!buildSandoHeatmap(q,deadline,heat))return finish(RecoveryStatus::TIMEOUT);
+        heatmap_complete=true;
+    } else if(w_clearance_>0 && !field.build(geometry.origin,geometry.resolution,geometry.size,geometry.blocked)) {
+        return finish(RecoveryStatus::NO_PATH);
+    }
     if(!geometry.edge(start,start,0.))return finish(geometry.expired()?RecoveryStatus::TIMEOUT:RecoveryStatus::NO_PATH);
 
     struct State {Eigen::Vector2i key;V position;double g,length;int parent;};
@@ -211,6 +282,12 @@ Astar::RecoveryResult Astar::evaluateGlobalReference(const GlobalReferenceQuery&
     const auto& point_shape=geometry.shape(0.);
     auto edge_cost=[&](const State& from,const V& b,double length) {
         ++result.profile.soft_calls;const auto start=std::chrono::steady_clock::now();
+        if(q.sando_heatmap) {
+            const Eigen::Vector2i index=((b-geometry.origin)/geometry.resolution).array().floor().cast<int>();
+            const double cost=length+10.*resolution_*heat[index.y()*geometry.size.x()+index.x()];
+            result.profile.soft_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+            return cost;
+        }
         const V& a=from.position;
         double penalty=0.;
         if(w_clearance_>0) {
@@ -259,7 +336,7 @@ Astar::RecoveryResult Astar::evaluateGlobalReference(const GlobalReferenceQuery&
         ++result.profile.expanded;
         const double goal_length=(goal-current.position).norm();
         if(goal_length<=1.5*resolution_ && transition(current,goal)) {
-            if(!predict || goal_length==0.) {reached=top.state;break;}
+            if((!predict && !q.sando_heatmap) || goal_length==0.) {reached=top.state;break;}
             const double cost=current.g+edge_cost(current,goal,goal_length);
             if(std::isfinite(cost))open.push({cost,top.state,true});
         }

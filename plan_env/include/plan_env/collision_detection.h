@@ -33,6 +33,7 @@ namespace cane_planner
     bool use_static_global_map_ = false;
     bool static_global_map_ready_ = false;
     bool use_static_global_esdf_ = false;
+    bool occupancy_only_ = false;
     bool static_global_esdf_ready_ = false;
     std::string static_map_pcd_;
     double static_map_min_height_ = 0.6;
@@ -108,7 +109,7 @@ namespace cane_planner
     CollisionDetection(){};
     ~CollisionDetection();
 
-    void init(ros::NodeHandle &nh);
+    void init(ros::NodeHandle &nh, bool occupancy_only = false);
     void setMap(shared_ptr<SDFMap> &map);
 
     // main api

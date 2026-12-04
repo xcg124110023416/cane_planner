@@ -605,6 +605,42 @@ ConvexCorridor::Result ConvexCorridor::buildPrefix(const Poly&path,const Grid&gr
     return build(path,grid,dynamic,true);
 }
 
+ConvexCorridor::Result ConvexCorridor::TimeLayers::spatialUnion() const {
+    Result result;
+    const Result* first_uncovered_cell = nullptr;
+    bool prefix_complete = true;
+    for (size_t i=0; i+1<reference.size(); ++i) {
+        bool covered = false;
+        const Result* failed_cell = nullptr;
+        for (const auto& layer : layers) {
+            if (i>=layer.cells.size()) continue;
+            const auto& cell=layer.cells[i];
+            result.has_dynamic_input |= cell.has_dynamic_input;
+            if (cell.feasible && !cell.segments.empty()) {
+                result.segments.insert(result.segments.end(),cell.segments.begin(),cell.segments.end());
+                result.generated_regions += cell.generated_regions;
+                covered |= cell.complete;
+            } else if (!failed_cell) {
+                failed_cell = &cell;
+            }
+        }
+        if (prefix_complete && !covered) {
+            prefix_complete = false;
+            first_uncovered_cell = failed_cell;
+            result.truncation_reason = failed_cell ? failed_cell->failure_reason : FailureReason::OUTPUT_CERTIFICATE;
+        }
+        if (prefix_complete) result.covered_length += (reference[i+1]-reference[i]).norm();
+    }
+    result.feasible = !result.segments.empty();
+    result.complete = result.feasible && prefix_complete;
+    if (!result.feasible) {
+        if (first_uncovered_cell) result = *first_uncovered_cell;
+        else result.failure_reason = FailureReason::INVALID_INPUT;
+    }
+    result.elapsed_seconds = elapsed_seconds;
+    return result;
+}
+
 ConvexCorridor::TimeLayers ConvexCorridor::buildTimeLayers(const Poly& path, const Grid& grid,
     const std::vector<MovingPolygon>& obstacles, int max_segments, double max_length,
     int prediction_steps, double step_time) const {

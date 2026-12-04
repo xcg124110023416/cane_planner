@@ -535,6 +535,14 @@ Visualization Manager:
       Topic: /astar/path
       Unreliable: false
       Value: true
+    - Class: rviz/Marker
+      Enabled: false
+      Marker Topic: /astar/sando_heatmap
+      Name: Astar_SandoHeatmap
+      Namespaces:
+        {}
+      Queue Size: 1
+      Value: false
     - Alpha: 1
       Buffer Length: 1
       Class: rviz/Path
@@ -638,8 +646,11 @@ Visualization Manager:
       Marker Topic: /mpc/corridor_preview
       Name: MPC_CorridorPreview
       Namespaces:
-        corridor_preview: true
-        corridor_preview_status: true
+        timed_layer_1: true
+        timed_layer_2: true
+        timed_layer_3: true
+        timed_layer_4: true
+        timed_layer_5: true
       Queue Size: 1
       Value: true
     - Class: rviz/MarkerArray

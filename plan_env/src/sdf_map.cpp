@@ -9,7 +9,7 @@ SDFMap::SDFMap() {
 SDFMap::~SDFMap() {
 }
 
-void SDFMap::initMap(ros::NodeHandle& nh) {
+void SDFMap::initMap(ros::NodeHandle& nh, bool update_esdf) {
   ++distance_revision_;
   mp_.reset(new MapParam);
   md_.reset(new MapData);
@@ -100,7 +100,7 @@ void SDFMap::initMap(ros::NodeHandle& nh) {
   mr_->setMap(this);
   // mr_->setDetector(detector_);
   mr_->node_ = nh;
-  mr_->init();//初始化MapRos对象
+  mr_->init(update_esdf);
 
   caster_.reset(new RayCaster);
   caster_->setParams(mp_->resolution_, mp_->map_origin_);

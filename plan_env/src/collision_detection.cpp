@@ -5,6 +5,7 @@
 #include <sensor_msgs/point_cloud2_iterator.h>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 
 using namespace fast_planner;
 
@@ -14,14 +15,17 @@ namespace cane_planner
     {
     }
 
-    void CollisionDetection::init(ros::NodeHandle &nh)
+    void CollisionDetection::init(ros::NodeHandle &nh, bool occupancy_only)
     {
         ++map_generation_;
         node_ = nh;
+        occupancy_only_ = occupancy_only;
         node_.param("Collision/margin", margin_, -1.0);//当机器人与障碍物之间的距离小于 margin_ 时，认为有碰撞风险。
         node_.param("Collision/SliceHeight", slice_height_, -1.0);//它指定了要在哪个高度平面上进行碰撞检测。
         node_.param("Collision/use_static_global_map", use_static_global_map_, false);
         node_.param("Collision/use_static_global_esdf", use_static_global_esdf_, false);
+        if (occupancy_only_ && (!use_static_global_map_ || use_static_global_esdf_))
+            throw std::invalid_argument("Planner 3 without ESDF requires the projected static occupancy map");
         node_.param<std::string>("Collision/static_map_pcd", static_map_pcd_, "");
         node_.param("Collision/static_map_min_height", static_map_min_height_, 0.6);
         node_.param("Collision/static_map_max_height", static_map_max_height_, 2.0);
@@ -52,7 +56,8 @@ namespace cane_planner
             static_map_occupied_pub_ = node_.advertise<sensor_msgs::PointCloud2>("/sdf_map/static_global_occupied", 1, true);
             static_map_inflated_pub_ = node_.advertise<sensor_msgs::PointCloud2>("/sdf_map/static_global_inflated", 1, true);
             static_map_known_pub_ = node_.advertise<sensor_msgs::PointCloud2>("/sdf_map/static_global_known", 1, true);
-            static_map_distance_pub_ = node_.advertise<sensor_msgs::PointCloud2>("/sdf_map/static_global_distance", 1, true);
+            if (!occupancy_only_)
+                static_map_distance_pub_ = node_.advertise<sensor_msgs::PointCloud2>("/sdf_map/static_global_distance", 1, true);
         }
         if (use_static_global_esdf_ && publish_static_map_debug_)
         {
@@ -78,6 +83,8 @@ namespace cane_planner
         {
             loadStaticGlobalMap();
         }
+        if (occupancy_only_ && !static_global_map_ready_)
+            throw std::runtime_error("Planner 3 without ESDF could not load the static occupancy map");
     }
 
     int CollisionDetection::staticToAddress(const Eigen::Vector2i &id) const
@@ -533,7 +540,7 @@ namespace cane_planner
         static_inflated_.assign(buffer_size, 0);
         static_known_.assign(buffer_size, 0);
         static_known_inflated_.assign(buffer_size, 0);
-        static_distance_.assign(buffer_size, std::numeric_limits<float>::infinity());
+        static_distance_.clear();
         std::vector<uint16_t> hit_count(buffer_size, 0);
         std::vector<uint16_t> known_hit_count(buffer_size, 0);
 
@@ -543,6 +550,8 @@ namespace cane_planner
             ROS_ERROR("[Collision] Failed to load static global map: %s", static_map_pcd_.c_str());
             return;
         }
+        if (occupancy_only_ && cloud.empty())
+            return;
 
         int kept_points = 0;
         int known_points = 0;
@@ -600,10 +609,13 @@ namespace cane_planner
         if (static_known_use_enclosed_region_)
             computeKnownRegionFromBoundary();
 
-        computeStaticDistanceField();
+        if (!occupancy_only_) {
+            static_distance_.assign(buffer_size, std::numeric_limits<float>::infinity());
+            computeStaticDistanceField();
+        }
         static_global_map_ready_ = true;
-        ROS_WARN("[Collision] Loaded projected 2D static ESDF %s: points=%zu, obs_points=%d, obs_cells=%d, known_points=%d, known_cells=%d, grid=%dx%d, obs_z=[%.2f, %.2f], known_z=[%.2f, %.2f], obs_inflation=%.2fm, known_required=%d, known_inflation=%.2fm, boundary_inflation=%.2fm, enclosed_known=%d, min_hits=%d, min_component=%d",
-                 static_map_pcd_.c_str(), cloud.size(), kept_points, occupied_cells, known_points, known_cells,
+        ROS_WARN("[Collision] Loaded projected 2D static %s %s: points=%zu, obs_points=%d, obs_cells=%d, known_points=%d, known_cells=%d, grid=%dx%d, obs_z=[%.2f, %.2f], known_z=[%.2f, %.2f], obs_inflation=%.2fm, known_required=%d, known_inflation=%.2fm, boundary_inflation=%.2fm, enclosed_known=%d, min_hits=%d, min_component=%d",
+                 occupancy_only_ ? "occupancy" : "ESDF", static_map_pcd_.c_str(), cloud.size(), kept_points, occupied_cells, known_points, known_cells,
                  static_size_(0), static_size_(1), static_map_min_height_, static_map_max_height_,
                  static_known_min_height_, static_known_max_height_, static_map_inflation_, static_require_known_region_,
                  static_known_inflation_, static_known_boundary_inflation_, static_known_use_enclosed_region_,
@@ -810,6 +822,7 @@ bool CollisionDetection::isTraversable(double x, double y) {
 
     double CollisionDetection::getCollisionDistance(Eigen::Vector2d pos)
     {
+        if (occupancy_only_) return 0.0;
         const double foot_z = slice_height_ - 0.8;
         const double head_z = slice_height_ + 0.8;
         const double check_step = 0.3;
@@ -931,6 +944,7 @@ bool CollisionDetection::isTraversable(double x, double y) {
             }
             return min_dist;
         }
+        if (occupancy_only_) return 0.0;
         if (!static_global_map_ready_)
             return getCollisionDistance(pos);
         Eigen::Vector2i id = staticPosToIndex(pos);

@@ -51,6 +51,13 @@ goal connector. The default weight is 4, and 0 disables this cost. The search
 keeps one best cost label per cell, so different arrival times at a cell are not
 exhaustively explored.
 
+The lightweight simulation's optional `astar_sando_heatmap` uses SANDO's spatial
+heat for both initial and periodic A*. The current pedestrian body box is a hard
+obstacle. Samples of its predicted motion and static occupancy boundaries contribute
+heat to each grid cell. The A* edge cost uses the destination cell's heat. This
+mode skips the search-scoped comfort distance field and defaults to the projected
+occupancy map with ESDF computation disabled. [Launch command and details](../../../README.md#sando-热力图-a-实验)
+
 One selected static-grid snapshot, one search-scoped comfort field and cached
 point/segment certificates.
 Occupancy prefix sums may skip an AABB only when every covered
@@ -115,10 +122,10 @@ previous search duration moved the relative launch phase. No stale job acceptanc
 or continuous/guaranteed display rate is implied.
 
 In `mpc/timed_corridor_enable` mode, build time-layered FIRI on the pending or
-retained reference under the same observation lock. The first layer certifies
-the root and supplies first-step execution geometry. The selected MPPI rollout
-must fit the spatial union of all layers, with the assigned time constraints
-enforced for the first step and scored later in the horizon. RViz shows the
+retained reference under the same observation lock. The spatial union of all
+layers certifies the root and supplies first-step execution geometry.
+The selected MPPI rollout must fit this union. Distance outside the assigned
+time layer contributes to its score throughout the horizon. RViz shows the
 exact planning layers from that transaction.
 
 Spatial ablation retains current-frame pedestrian FIRI exclusion and periodic

@@ -88,8 +88,8 @@ current human-cane hull protected. The optional `mpc/timed_corridor_enable` mode
 uses FIRI regions certified against the swept pedestrian occupancy of each
 window and retains the same execution-age SAT check. Candidate and output rollouts
 require the COM and support feet to stay in the spatial union of all windows.
-The first step must also be in its assigned windows. Later window violations
-incur a time-discounted distance cost. When enabled,
+Window violations throughout the rollout incur a time-discounted distance cost.
+First-step execution uses the spatial union and the execution-age SAT check. When enabled,
 `mpc/timed_corridor_footprint_check` adds full-horizon hull containment for
 weighted proposals and final replay. Waiting/speed
 actions are not added. This certifies only sampled configured rigid-envelope poses

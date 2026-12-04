@@ -48,7 +48,7 @@ namespace fast_planner
     }
   }
 
-  void MapROS::init()
+  void MapROS::init(bool update_esdf)
   {
     node_.param("map_ros/fx", fx_, -1.0);
     node_.param("map_ros/fy", fy_, -1.0);
@@ -155,7 +155,8 @@ namespace fast_planner
     local_update_timer_ = node_.createWallTimer(ros::WallDuration(0.05), &MapROS::localUpdateCallback, this);
 		inflateTimer_ = this->node_.createWallTimer(ros::WallDuration(0.05), &MapROS::inflateMapCallback, this);
     // freeMapTimer_ = node_.createWallTimer(ros::WallDuration(0.033), &MapROS::freeMapCallback, this);
-    esdf_timer_ = node_.createWallTimer(ros::WallDuration(0.05), &MapROS::updateESDFCallback, this);//计算每个体素到最近障碍物的距离
+    if (update_esdf)
+      esdf_timer_ = node_.createWallTimer(ros::WallDuration(0.05), &MapROS::updateESDFCallback, this);
     vis_timer_ = node_.createWallTimer(ros::WallDuration(0.1), &MapROS::visCallback, this);
 
       

@@ -187,6 +187,7 @@ namespace cane_planner
       std::vector<Eigen::Vector2d> path;
       double seconds = 0.;
       SearchProfile profile;
+      std::vector<float> heatmap; // optional, in query.grid order
     };
     // Complete value snapshot. Evaluation never reads an Astar or live map.
     struct GlobalReferenceQuery {
@@ -196,6 +197,8 @@ namespace cane_planner
       // Velocities in obstacle order. Polygons are already at the request epoch.
       std::vector<Eigen::Vector2d> obstacle_velocities;
       double pedestrian_weight=0., reference_speed=0., prediction_horizon=0.;
+      bool sando_heatmap=false;
+      bool capture_heatmap=false;
       double resolution=.1, clearance=.002, weight=0., sigma=.8;
       int allocate_num=0;
       double grid_seconds=0.;

@@ -6,7 +6,9 @@
 #include <std_msgs/Float64MultiArray.h>
 #include <std_msgs/String.h>
 
+#include <boost/make_shared.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <iomanip>
@@ -31,8 +33,43 @@ ros::Time nextPeriodicDeadline(const ros::Time& phase,const ros::Time& now,doubl
     return phase+advance;
 }
 
+visualization_msgs::MarkerPtr makeSandoHeatmapMarker(const ConvexCorridor::Grid& grid,
+                                                   std::vector<float> heat, const ros::Time& stamp)
+{
+    if (heat.empty()) return {};
+    auto marker=boost::make_shared<visualization_msgs::Marker>();
+    marker->header.frame_id="world";
+    marker->header.stamp=stamp;
+    marker->ns="sando_heatmap";
+    marker->type=visualization_msgs::Marker::CUBE_LIST;
+    marker->action=visualization_msgs::Marker::ADD;
+    marker->pose.orientation.w=1.;
+    marker->scale.x=marker->scale.y=grid.resolution;
+    marker->scale.z=.01;
+    marker->color.a=.65;
+    marker->lifetime=ros::Duration(.6);
+    for (size_t i=0;i<heat.size();++i) {
+        if (heat[i]<=0.f) continue;
+        geometry_msgs::Point point;
+        point.x=grid.origin.x()+(i%grid.width+.5)*grid.resolution;
+        point.y=grid.origin.y()+(i/grid.width+.5)*grid.resolution;
+        point.z=.06;
+        marker->points.push_back(point);
+        // Fixed scale across frames: reachable heat (.2) plus tube heat (1.0).
+        const float t=std::min(1.f,heat[i]/1.2f);
+        std_msgs::ColorRGBA color;
+        color.r=std::min(1.f,2.f*t);
+        color.g=1.f-std::abs(2.f*t-1.f);
+        color.b=std::max(0.f,1.f-2.f*t);
+        color.a=marker->color.a;
+        marker->colors.push_back(color);
+    }
+    if (marker->points.empty()) marker->action=visualization_msgs::Marker::DELETE;
+    return marker;
+}
+
 void certifyCorridorRoot(ConvexCorridor::Result& result, const Eigen::Vector2d& root,
-    const std::vector<Eigen::Vector2d>& relative = {Eigen::Vector2d::Zero()})
+    const std::vector<Eigen::Vector2d>& relative, bool allow_union)
 {
     if (!result.feasible)
         return;
@@ -41,6 +78,10 @@ void certifyCorridorRoot(ConvexCorridor::Result& result, const Eigen::Vector2d& 
             [&](const ConvexCorridor::Segment& segment) {
                 return ConvexCorridor::containsFootprint(segment, root, relative, 1e-6);
             }))
+        return;
+    if (allow_union && relative.size() >= 3 &&
+        ConvexCorridor::containsFootprintInUnion(result.segments,ConvexCorridor::unionBoundary(result.segments),
+                                                root,relative))
         return;
     result.feasible = false;
     result.complete = false;result.covered_length = 0.;
@@ -217,6 +258,12 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         have_odom_ = false;
         have_target_ = false;
         Param_init(nh);
+        bool disable_esdf;
+        nh.param("planner_node/disable_esdf", disable_esdf, false);
+        nh.param("astar/sando_heatmap", astar_sando_heatmap_, false);
+        if ((astar_sando_heatmap_ && planner_!=3) ||
+            (disable_esdf && (!astar_sando_heatmap_ || !simulation_ || gazebo_sim_)))
+            throw std::invalid_argument("SANDO heat map requires planner 3; disabling ESDF requires lightweight simulation");
         // init detector
         // ROS_WARN(" onboard detector start");
         // detector_.reset(new onboardDetector::dynamicDetector(nh));
@@ -224,10 +271,13 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         ROS_WARN(" sdf_map and collision start");
         sdf_map_.reset(new fast_planner::SDFMap);
         // sdf_map_->setDetector(detector_);
-        sdf_map_->initMap(nh);
+        sdf_map_->initMap(nh,!disable_esdf);
         collision_.reset(new CollisionDetection);
-        collision_->init(nh);
+        collision_->init(nh,disable_esdf);
         collision_->setMap(sdf_map_);
+        if(astar_sando_heatmap_)
+            ROS_INFO("[SANDO A*] Heat map enabled; ESDF computation %s",
+                     disable_esdf?"disabled (projected 2D occupancy)":"enabled");
         // init kin planner
         ROS_WARN(" Astar planer start");
         astar_finder_.reset(new Astar);
@@ -364,6 +414,8 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         // Path
         kin_path_pub_ = nh.advertise<nav_msgs::Path>("/kin_astar/path", 20);
         a_path_pub_ = nh.advertise<nav_msgs::Path>("/astar/path", 20, true);
+        if (astar_sando_heatmap_)
+            sando_heatmap_pub_=nh.advertise<visualization_msgs::Marker>("/astar/sando_heatmap",1);
         traj_pub_ = nh.advertise<nav_msgs::Path>("/planning_vis/trajectory", 20);
         // MPC vis
         mpc_vis_pub_ = nh.advertise<visualization_msgs::Marker>("/planning_vis/mpc_rollout", 20);
@@ -1365,24 +1417,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                 *timed=builder.buildTimeLayers(reference_path,grid,movingPedestrianPolygonsLocked(corridor_geometry_epoch_),
                     timed_corridor_max_segments_,timed_corridor_max_segment_length_,mpc_controller_->horizonSteps(),
                     lfpc_model_->stepDuration());
-                if(timed->layers.empty())result.failure_reason=ConvexCorridor::FailureReason::INVALID_INPUT;
-                else {
-                    // The first window supplies the root and first-step execution geometry.
-                    const auto& first=timed->layers.front();
-                    result=first.cells.front();
-                    result.elapsed_seconds=timed->elapsed_seconds;
-                    if(result.feasible)for(size_t i=1;i<first.cells.size();++i) {
-                        const auto& cell=first.cells[i];
-                        if(cell.feasible) {
-                            result.segments.insert(result.segments.end(),cell.segments.begin(),cell.segments.end());
-                            result.generated_regions+=cell.generated_regions;
-                            if(result.complete)result.covered_length+=cell.covered_length;
-                        } else if(result.complete) {
-                            result.complete=false;
-                            result.truncation_reason=cell.failure_reason;
-                        }
-                    }
-                }
+                result=timed->spatialUnion();
             } else {
                 const auto polygons=currentPedestrianPolygonsLocked(corridor_geometry_epoch_);
                 result = pending_route && !pending_route->empty() ?
@@ -1403,7 +1438,8 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                 pedestrian_geometry_.clear();
                 if(timed)*timed=ConvexCorridor::TimeLayers();
             }
-            certifyCorridorRoot(result, current_pose.head<2>(),HumanCaneFootprint::relative(config.footprint,current_pose.z()));
+            certifyCorridorRoot(result,current_pose.head<2>(),
+                HumanCaneFootprint::relative(config.footprint,current_pose.z()),timed != nullptr);
             if(!timed && result.feasible && !result.complete)
                 ROS_INFO_THROTTLE(1.,"[Corridor] certified prefix length=%.2f m, suffix_reason=%s",
                     result.covered_length,ConvexCorridor::failureReasonName(result.truncation_reason));
@@ -1469,6 +1505,8 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                     ready=pending_route.size()>=2;
                     global_replan_reason_=ready?"READY":"NO_PATH";
                 }
+                if(result.heatmap && global_replan_reason_!="SUPERSEDED" && global_replan_reason_!="EXPIRED")
+                    sando_heatmap_pub_.publish(result.heatmap);
         } else if(global_route_job_.valid())global_replan_reason_="SEARCHING";
         const auto epoch=schedule_epoch.isZero()?now:schedule_epoch;
         if(last_global_replan_.isZero() || epoch<last_global_replan_ || next_global_replan_.isZero())
@@ -1491,18 +1529,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             return ready;
         }
         query.start=pose.head<2>();query.goal=end_pt_;
-        query.obstacles=currentPedestrianPolygonsLocked(now);
-        if(astar_pedestrian_weight_>0. && !query.obstacles.empty() && lfpc_model_ && mpc_controller_) {
-            const double step_time=lfpc_model_->stepDuration();
-            const int steps=mpc_controller_->horizonSteps();
-            if(step_time>0. && std::isfinite(mpc_nominal_al_) && mpc_nominal_al_>0. && steps>0 && steps<=32) {
-                query.pedestrian_weight=astar_pedestrian_weight_;
-                query.reference_speed=mpc_nominal_al_/step_time;
-                query.prediction_horizon=steps*step_time;
-                for(size_t i=0;i<query.obstacles.size();++i)
-                    query.obstacle_velocities.push_back(pedestrian_observations_[i].velocity);
-            }
-        }
+        populateGlobalReferenceForecastLocked(query,now);
         GlobalRouteResult metadata;metadata.revision=global_route_revision_;metadata.dynamic=pedestrians_enabled_;
         metadata.stamp=pedestrian_header_.stamp;metadata.receipt=pedestrian_receipt_;metadata.requested=now;
 #ifdef CANE_MANAGER_INTERLEAVING_TEST
@@ -1515,10 +1542,41 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             [query=std::move(query),metadata,deadline,worker_hook]() mutable {
                 if(worker_hook)worker_hook();
                 metadata.search=Astar::evaluateGlobalReference(query,deadline);
+                metadata.heatmap=makeSandoHeatmapMarker(query.grid,std::move(metadata.search.heatmap),metadata.requested);
                 return metadata;
             });
         if(!ready && global_replan_reason_=="NOT_NEEDED")global_replan_reason_="SEARCHING";
         return ready;
+    }
+
+    void PlannerManager::populateGlobalReferenceForecastLocked(Astar::GlobalReferenceQuery& query,
+                                                               const ros::Time& epoch)
+    {
+        query.sando_heatmap=astar_sando_heatmap_;
+        query.capture_heatmap=sando_heatmap_pub_ && sando_heatmap_pub_.getNumSubscribers()>0;
+        if(!query.sando_heatmap)query.obstacles=currentPedestrianPolygonsLocked(epoch);
+        if(!lfpc_model_ || !mpc_controller_)return;
+        const double step_time=lfpc_model_->stepDuration();
+        const int steps=mpc_controller_->horizonSteps();
+        if(!(step_time>0.) || steps<=0 || steps>32)return;
+        query.prediction_horizon=steps*step_time;
+        if(query.sando_heatmap) {
+            if(!pedestrians_enabled_ || !pedestrianDataValid(epoch))return;
+            const double age=(epoch-pedestrian_header_.stamp).toSec();
+            for(const auto& observation:pedestrian_observations_) {
+                const Eigen::Vector2d center=observation.position+age*observation.velocity;
+                const Eigen::Vector2d lo=center-.5*observation.full_size;
+                const Eigen::Vector2d hi=center+.5*observation.full_size;
+                query.obstacles.push_back({lo,{hi.x(),lo.y()},hi,{lo.x(),hi.y()}});
+                query.obstacle_velocities.push_back(observation.velocity);
+            }
+        } else if(astar_pedestrian_weight_>0. && !query.obstacles.empty() &&
+                  std::isfinite(mpc_nominal_al_) && mpc_nominal_al_>0.) {
+            query.pedestrian_weight=astar_pedestrian_weight_;
+            query.reference_speed=mpc_nominal_al_/step_time;
+            for(size_t i=0;i<query.obstacles.size();++i)
+                query.obstacle_velocities.push_back(pedestrian_observations_[i].velocity);
+        }
     }
 
     void PlannerManager::publishHumanCaneLocked(const Eigen::Vector3d& pose,bool show_plan)
@@ -1567,10 +1625,15 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                     marker.lifetime=ros::Duration(std::min(.6,remaining));
                     marker.scale.x=.025;
                     const auto& timed=preview->timed;
+                    constexpr std::array<std::array<float,3>,5> layer_colors{{
+                        {{.31f,.84f,.94f}}, {{.38f,.89f,.64f}}, {{.49f,.58f,1.f}},
+                        {{.73f,.55f,1.f}}, {{1.f,.47f,.71f}}
+                    }};
                     size_t valid=0,blocked=0,budget=0;
                     double z=.24;
                     for(size_t i=0;i<timed.layers.size();++i,z+=.19) {
                         const auto& layer=timed.layers[i];
+                        const auto& color=layer_colors[i % layer_colors.size()];
                         const std::string layer_name="timed_layer_"+std::to_string(i+1);
                         auto line=[&](const ConvexCorridor::Polygon& polygon,int id,bool close,
                                       double r,double g,double b) {
@@ -1590,7 +1653,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                         for(size_t j=0;j<layer.cells.size();++j) {
                             const auto& cell=layer.cells[j];
                             if(cell.feasible) {
-                                for(const auto& region:cell.segments)line(region.vertices,j,true,.12,.85,.9);
+                                for(const auto& region:cell.segments)line(region.vertices,j,true,color[0],color[1],color[2]);
                                 line({timed.reference[j],timed.reference[j+1]},20+j,false,.8,.94,1.);
                                 ++available;
                             } else {
@@ -1607,7 +1670,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                         marker.type=visualization_msgs::Marker::TEXT_VIEW_FACING;marker.scale.z=.14;
                         marker.pose.position.x=timed.reference.front().x();
                         marker.pose.position.y=timed.reference.front().y();marker.pose.position.z=z+.08;
-                        marker.color.r=marker.color.g=marker.color.b=marker.color.a=1.;
+                        marker.color.r=color[0];marker.color.g=color[1];marker.color.b=color[2];marker.color.a=1.;
                         std::ostringstream label;
                         label<<std::fixed<<std::setprecision(2)<<'+'<<layer.start<<" to +"<<layer.end<<" s  "
                              <<available<<'/'<<layer.cells.size();
@@ -2118,6 +2181,12 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         if (planner_==3) {
             publishSelectedFootstepsLocked(ros::Time::now(),false);
             ++global_route_revision_;global_route_ready_.reset();execution_active_=false;execution_phase_=0.;
+            if(sando_heatmap_pub_ && sando_heatmap_pub_.getNumSubscribers()>0) {
+                visualization_msgs::Marker marker;
+                marker.header.frame_id="world";marker.ns="sando_heatmap";
+                marker.action=visualization_msgs::Marker::DELETE;
+                sando_heatmap_pub_.publish(marker);
+            }
             resetHumanResponseLocked(lfpc_model_?lfpc_model_->getNextIterState().z():0.);
             ++pedestrian_generation_; // invalidate an outstanding plan on goal reset too
             ++corridor_preview_revision_;corridor_preview_started_=corridor_preview_next_=ros::Time();publishCorridorPreviewLocked(nullptr);
@@ -2751,7 +2820,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             changeFSMExecState(REPLAN_TRAJ);
             return; // retry next existing FSM cycle, never sleep under this lock
         }
-        generateGlobalWaypoints();
+        if(!astar_sando_heatmap_)generateGlobalWaypoints();
         if(global_waypoints_.size()<2) {changeFSMExecState(REPLAN_TRAJ);return;}
         mpcSimInit();
         initial_route_active_=true;
@@ -2766,6 +2835,29 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         start_pt_(1) = odom_pos_(1);
         start_state_(0) = odom_pos_(0);
         start_state_(1) = odom_pos_(1);
+        if(planner_==3 && astar_sando_heatmap_) {
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(200);
+            Astar::GlobalReferenceQuery query;
+            if(!astar_finder_->snapshotGlobalReference(query))return false;
+            query.start=start_pt_;
+            query.goal=end_pt_;
+            const auto epoch=ros::Time::now();
+            populateGlobalReferenceForecastLocked(query,epoch);
+            auto result=Astar::evaluateGlobalReference(query,deadline);
+            if(auto marker=makeSandoHeatmapMarker(query.grid,std::move(result.heatmap),epoch))
+                sando_heatmap_pub_.publish(marker);
+            if(result.status!=Astar::RecoveryStatus::FOUND) {
+                ROS_WARN_THROTTLE(1., "[SANDO A*] Initial route unavailable (status=%d, %.1f ms)",
+                                  int(result.status), 1e3*(query.grid_seconds+result.seconds));
+                return false;
+            }
+            global_waypoints_=std::move(result.path);
+            global_wp_idx_=0;
+            ROS_INFO("[SANDO A*] Initial route: %zu points, %zu pedestrians, %.1f ms",
+                     global_waypoints_.size(),query.obstacles.size(),1e3*(query.grid_seconds+result.seconds));
+            publishAstarPath();
+            return true;
+        }
         num++;
         std::cout << "astar"
                   << "," << num << ",";

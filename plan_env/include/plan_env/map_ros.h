@@ -37,7 +37,7 @@ public:
   ~MapROS();
   void setMap(SDFMap* map);
   void setDetector(const std::shared_ptr<onboardDetector::dynamicDetector>& detector);
-  void init();
+  void init(bool update_esdf = true);
 
     // subscribe external dynamic obstacles (e.g., published by onboard_detector node)
     void dynamicBBoxesCallback(const visualization_msgs::MarkerArrayConstPtr& msg);
