@@ -185,18 +185,18 @@ def main():
                         help='interactive: avoid robot within 220-deg FOV; independent: ignore robot, retain walls/peers')
     parser.add_argument('--no-rviz', action='store_true', help='Headless navigation; no goals are sent automatically')
     parser.add_argument('--human-response', action='store_true', help='Enable delayed human steering response (ideal execution by default)')
-    parser.add_argument('--reaction-delay', type=float, help='Steering cue delay in seconds, with --human-response (default: 0.3)')
-    parser.add_argument('--mpc-seed', type=int, default=0, help='Planner 3 sampling seed')
+    parser.add_argument('--reaction-delay', type=float, help='Steering cue delay in seconds, with --human-response')
+    parser.add_argument('--mpc-seed', type=int, help='Planner 3 sampling seed')
     parser.add_argument('--timed-rollout-reject', action='store_true', help='Reject predicted pedestrian collisions across the full MPPI horizon')
-    parser.add_argument('--timed-corridor', action='store_true', help='Use the time-layered walking corridor for MPPI containment and scoring')
+    parser.add_argument('--timed-corridor', action='store_true', help='Explicitly enable the default Planner 3 time-layered corridor')
     parser.add_argument('--timed-corridor-preview', action='store_true', help='Display a preview of the time-layered walking corridor')
     parser.add_argument('--margin-cost', action='store_true', help='Enable Planner 3 safety-margin scoring')
-    parser.add_argument('--corridor-comfort', type=float, default=.25, help='Corridor comfort margin in meters')
-    parser.add_argument('--corridor-margin-weight', type=float, default=6.)
+    parser.add_argument('--corridor-comfort', type=float, help='Corridor comfort margin in meters')
+    parser.add_argument('--corridor-margin-weight', type=float)
     parser.add_argument('--passing-mode', action='store_true', help='Group samples when each passing direction has at least three feasible samples')
-    parser.add_argument('--passing-interact-dist', type=float, default=2.8, help='Passing interaction radius in meters')
-    parser.add_argument('--passing-min-winding', type=float, default=.30, help='Minimum relative view rotation in radians')
-    parser.add_argument('--passing-min-distance-change', type=float, default=.10, help='Minimum approach and departure distance in meters')
+    parser.add_argument('--passing-interact-dist', type=float, help='Passing interaction radius in meters')
+    parser.add_argument('--passing-min-winding', type=float, help='Minimum relative view rotation in radians')
+    parser.add_argument('--passing-min-distance-change', type=float, help='Minimum approach and departure distance in meters')
     parser.add_argument('--fresh-scene', action='store_true', help='Use the YAML preset without reading or writing remembered edits')
     parser.add_argument('--editor-state-file', help='Explicit scene memory file (blank arena only)')
     parser.add_argument('--port', type=int, default=11551)
@@ -204,26 +204,34 @@ def main():
     args = parser.parse_args()
     if args.reaction_delay is not None and not args.human_response:
         parser.error('reaction-delay requires --human-response')
-    if args.reaction_delay is None: args.reaction_delay = .3
-    if not math.isfinite(args.reaction_delay) or args.reaction_delay < 0:
+    if args.reaction_delay is not None and (not math.isfinite(args.reaction_delay) or args.reaction_delay < 0):
         parser.error('reaction-delay must be finite and nonnegative')
-    if not 0 <= args.mpc_seed <= 2147483647:
+    if args.mpc_seed is not None and not 0 <= args.mpc_seed <= 2147483647:
         parser.error('mpc-seed must be a nonnegative ROS integer')
     margin_config = dict(d_corridor_comfort=args.corridor_comfort,
                          w_corridor_margin=args.corridor_margin_weight)
     for key, value in margin_config.items():
-        if not math.isfinite(value) or value < 0:
+        if value is not None and (not math.isfinite(value) or value < 0):
             parser.error(key+' must be finite and nonnegative')
-    margin_config['margin_cost_enable'] = args.margin_cost
-    margin_launch_args = ['mpc_'+key+':='+str(value).lower() for key, value in margin_config.items()]
     passing_config = dict(passing_interact_dist=args.passing_interact_dist,
                           passing_min_winding=args.passing_min_winding,
                           passing_min_distance_change=args.passing_min_distance_change)
     for key, value in passing_config.items():
-        if not math.isfinite(value) or value <= 0:
+        if value is not None and (not math.isfinite(value) or value <= 0):
             parser.error(key+' must be finite and positive')
-    passing_config['passing_mode_enable'] = args.passing_mode
-    passing_launch_args = ['mpc_'+key+':='+str(value).lower() for key, value in passing_config.items()]
+    planner_overrides = dict(
+        human_response_enable=args.human_response or None,
+        human_reaction_delay=args.reaction_delay,
+        mpc_random_seed=args.mpc_seed,
+        mpc_timed_rollout_reject=args.timed_rollout_reject or None,
+        mpc_timed_corridor_enable=args.timed_corridor or None,
+        timed_corridor_preview=args.timed_corridor_preview or None,
+        mpc_margin_cost_enable=args.margin_cost or None,
+        mpc_passing_mode_enable=args.passing_mode or None,
+    )
+    planner_overrides.update(('mpc_'+key, value) for key, value in {**margin_config, **passing_config}.items())
+    planner_overrides = {key: value for key, value in planner_overrides.items() if value is not None}
+    planner_launch_args = [key+':='+str(value).lower() for key, value in planner_overrides.items()]
     if not 1024 <= args.port <= 65535:
         parser.error('port must be 1024..65535')
     if not args.label or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-' for c in args.label):
@@ -276,8 +284,8 @@ def main():
             map_pcd = map_package/'resource/office2_modify.pcd'
             subprocess.run(['/usr/bin/python3', str(package/'scripts/export_pedsim_office.py'), str(map_pcd), str(directory/'world.xml'),'--scenario',args.scenario], check=True)
         print('Round geometry: %s' % directory, flush=True)
-        print('Planner 3 margin configuration: '+json.dumps(margin_config, sort_keys=True), flush=True)
-        print('Planner 3 passing configuration: '+json.dumps(passing_config, sort_keys=True), flush=True)
+        if planner_overrides:
+            print('Planner 3 parameter overrides: '+json.dumps(planner_overrides, sort_keys=True), flush=True)
         print('Pedestrian mode: %s (%s)' % (args.pedestrian_mode,
               'people ignore the robot; walls/peers remain active' if args.pedestrian_mode == 'independent'
               else 'people react to the robot only within heading +/-110 deg'), flush=True)
@@ -289,14 +297,8 @@ def main():
                      'scene_description:='+str(world[0].with_suffix('.json')),
                      'remember_last:='+str(not args.fresh_scene).lower(),
                      'editor_state_file:='+(str(Path(args.editor_state_file).expanduser().resolve()) if args.editor_state_file else ''),
-                     'use_static_global_map:='+str(args.world == 'blank').lower(),
                      'visualize:='+str(not args.no_rviz).lower(),
-                     'human_response_enable:='+str(args.human_response).lower(),
-                     'human_reaction_delay:='+str(args.reaction_delay),
-                     'mpc_timed_rollout_reject:='+str(args.timed_rollout_reject).lower(),
-                     'mpc_timed_corridor_enable:='+str(args.timed_corridor).lower(),
-                     'timed_corridor_preview:='+str(args.timed_corridor_preview).lower(),
-                     'mpc_random_seed:='+str(args.mpc_seed), 'pedestrian_speeds:='+json.dumps(speeds)]+margin_launch_args+passing_launch_args,
+                     'pedestrian_speeds:='+json.dumps(speeds)]+planner_launch_args,
                      clock_command=['/usr/bin/python3',str(package/'scripts/pedsim_monotonic_clock.py')])
 
 

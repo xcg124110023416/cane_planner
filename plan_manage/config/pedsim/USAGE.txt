@@ -9,6 +9,9 @@ START
 
 The script sources both workspaces, generates the world and starts planner 3,
 pedsim and the observation bridge (historical node name pedsim_single_bridge) on its own private master (default 11551).
+Planner 3 inherits the lightweight simulator's defaults, including SANDO A*,
+the 11 x 11 m observation window and time-layered corridors. The existing
+--timed-corridor flag is still accepted.
 It refuses an occupied port and never attaches to 11311. --port PORT selects
 another unused port. --no-rviz runs without the RViz window for unattended tests.
 The entry script currently contains a machine-specific primary workspace path;
