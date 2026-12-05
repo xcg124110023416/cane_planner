@@ -3,6 +3,12 @@
 The current focus is planner 3 on `mpc-lfpc-prototype`. Read `README.md` for
 architecture, launch commands and supported modes.
 
+## Scope
+
+User reaction delay is a known limitation. Keep the existing optional simulation
+as experiment evidence. Leave delay modeling, compensation, and related tasks
+outside the project scope unless the user explicitly changes it.
+
 ## Build and verification
 
 - Use `catkin build`; never mix it with `catkin_make` in this workspace.
@@ -21,6 +27,5 @@ architecture, launch commands and supported modes.
 - Social-force simulation: read `docs/PEDSIM_IMPLEMENTATION_PROGRESS.md` before
   continuing map, pedsim, multi-pedestrian or scene-editor work; update its status
   and next step when ending a stage.
-- Trellis is retired in this project. `docs/archive/trellis/` contains historical
-  records, not active instructions. Work directly without its task, approval,
-  hook or journal workflow.
+- Use the repository guides above for development and verification. Trellis
+  was retired from this project.

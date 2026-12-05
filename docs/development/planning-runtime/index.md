@@ -15,8 +15,7 @@ This layer covers the C++ ROS nodes and libraries that implement mapping, planni
 | [Directional footprints and adaptive corridors](./directional-footprint-corridor.md) | Current-pose human-cane hull, point-reference sampling and preview |
 | [LFPC timed collision](./lfpc-timed-collision.md) | Planner-3 CV prediction, actual LFPC sample times, SAT and execution-epoch revalidation |
 | [LFPC MPPI](./lfpc-mppi.md) | Planner-3 continuous steering sampling, weighted optimization, feasible fallback and diagnostics |
-| [Periodic full global reference](./periodic-global-reference.md) | Current planner-3 proactive full-map A*, pending FIRI/MPPI route commit and timed execution checks |
-| [Robust underactuated corridor](./robust-underactuated-corridor.md) | Bounded user-speed intervals, conservative timed occupancy, and same-sequence MPPI checks |
+| [Periodic global reference](./periodic-global-reference.md) | Planner-3 SANDO observation window, candidate route commit and timed execution checks |
 
 ## Runtime data flow
 
