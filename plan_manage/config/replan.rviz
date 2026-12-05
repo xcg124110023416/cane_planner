@@ -5,7 +5,6 @@ Panels:
     Property Tree Widget:
       Expanded:
         - /Global Options1
-        - /map1
         - /map1/PointCloud21/Autocompute Value Bounds1
         - /map1/local_obstacles1/Autocompute Value Bounds1
       Splitter Ratio: 0.6027944087982178
@@ -536,13 +535,13 @@ Visualization Manager:
       Unreliable: false
       Value: true
     - Class: rviz/Marker
-      Enabled: false
+      Enabled: true
       Marker Topic: /astar/sando_heatmap
       Name: Astar_SandoHeatmap
       Namespaces:
         {}
       Queue Size: 1
-      Value: false
+      Value: true
     - Alpha: 1
       Buffer Length: 1
       Class: rviz/Path
@@ -571,7 +570,7 @@ Visualization Manager:
       Buffer Length: 1
       Class: rviz/Path
       Color: 52; 101; 164
-      Enabled: true
+      Enabled: false
       Head Diameter: 0.30000001192092896
       Head Length: 0.20000000298023224
       Length: 0.30000001192092896
@@ -590,12 +589,12 @@ Visualization Manager:
       Shaft Length: 0.10000000149011612
       Topic: /ori_path
       Unreliable: false
-      Value: true
+      Value: false
     - Alpha: 1
       Buffer Length: 1
       Class: rviz/Path
       Color: 0; 255; 0
-      Enabled: true
+      Enabled: false
       Head Diameter: 0.30000001192092896
       Head Length: 0.20000000298023224
       Length: 0.30000001192092896
@@ -614,15 +613,15 @@ Visualization Manager:
       Shaft Length: 0.10000000149011612
       Topic: /corrected_path
       Unreliable: false
-      Value: true
+      Value: false
     - Class: rviz/Marker
-      Enabled: true
+      Enabled: false
       Marker Topic: /map_match
       Name: localization_map_match
       Namespaces:
         {}
       Queue Size: 100
-      Value: true
+      Value: false
     - Class: rviz/MarkerArray
       Enabled: true
       Marker Topic: /mpc/convex_corridor
@@ -630,12 +629,12 @@ Visualization Manager:
       Namespaces:
         mpc_convex_corridor: true
         mpc_convex_corridor_fill: true
-        mpc_corridor_blocked: true
         mpc_pedestrian_body: true
         mpc_pedestrian_force: true
         mpc_pedestrian_force_label: true
         mpc_pedestrian_fov: true
         mpc_pedestrian_map_force: true
+        mpc_pedestrian_robot_force: true
         mpc_pedestrian_social_hull: true
         mpc_pedestrian_used_hull: true
         mpc_pedestrian_velocity: true
@@ -680,23 +679,21 @@ Visualization Manager:
       Queue Size: 1
       Value: true
     - Class: rviz/MarkerArray
-      Enabled: true
+      Enabled: false
       Marker Topic: /mpc/timed_plan
       Name: MPC_TimedPlan
       Namespaces:
-        timed_labels: true
-        timed_pedestrian: true
-        timed_robot: true
+        {}
       Queue Size: 1
-      Value: true
+      Value: false
     - Class: rviz/MarkerArray
-      Enabled: true
+      Enabled: false
       Marker Topic: /mpc/human_response
       Name: MPC_HumanResponse
       Namespaces:
         {}
       Queue Size: 1
-      Value: true
+      Value: false
     - Class: rviz/Marker
       Enabled: true
       Marker Topic: /mpc/best_traj
@@ -902,13 +899,13 @@ Visualization Manager:
       Use rainbow: true
       Value: false
     - Class: rviz/MarkerArray
-      Enabled: true
+      Enabled: false
       Marker Topic: /mpc/walking_corridors
       Name: walking_corridors
       Namespaces:
         {}
       Queue Size: 100
-      Value: true
+      Value: false
   Enabled: true
   Global Options:
     Background Color: 63; 63; 63
