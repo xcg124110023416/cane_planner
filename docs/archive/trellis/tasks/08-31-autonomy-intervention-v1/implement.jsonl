@@ -1,8 +1,0 @@
-{"file":".trellis/spec/planning-runtime/current-frame-pedestrian-corridor.md","reason":"LFPC beam replacement: root-diverse bounded continuation evidence, full-step certificates, unchanged accepted observation transaction."}
-{"file":".trellis/spec/planning-runtime/static-firi-corridor.md","reason":"Preserve selected grid semantics, original-edge coverage, finite angular separation, MVIE and MPPI contracts."}
-{"file":".trellis/spec/planning-runtime/ros-interfaces-and-config.md","reason":"Source validity, TF and launch propagation; preserve actual STOP heartbeat."}
-{"file":".trellis/spec/operator-visualization/markers-and-topics.md","reason":"Transient body/social hull markers with stable namespaces and correct frames."}
-{"file":".trellis/spec/python-tools/index.md","reason":"Extend existing lightweight deterministic pedestrian simulator only."}
-{"file":".trellis/spec/planning-runtime/build-test-quality.md","reason":"Isolated catkin_tools build and actual manager regressions."}
-{"file":".trellis/spec/guides/cross-layer-thinking-guide.md","reason":"Trace source header, transforms, validity, corridor failure and marker clearing."}
-{"file":".trellis/spec/guides/code-reuse-thinking-guide.md","reason":"One FIRI implementation and reuse existing ROS TF/simulator/STOP serializer."}

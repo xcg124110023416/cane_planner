@@ -50,72 +50,30 @@ the earlier full pedestrian octagon and COM-only corridor conventions.
 ## FIRI and failure evidence
 
 Each observation produces its own body/social hull. All hulls independently
-participate in global A* edge separation, every current-space FIRI region, MPPI
-timed SAT and execution revalidation. Do not merge people into one convex crowd
+participate in FIRI, timed SAT and execution revalidation. The SANDO front end uses
+the individual current body rectangles and velocities. Do not merge people into one convex crowd
 hull: gaps between separate people must remain available. Global worker queries
 carry a complete value copy of the polygon list. Both timed displays iterate
 every person; ids use sample_index*32+person_index within the pedestrian namespace.
 The optional pedsim adapter sorts by upstream id before constructing the batch;
 the planner itself does not assume persistent identity or infer hidden targets.
 
-Default production wiring changed on 2026-10-28: see
-[periodic-global-reference.md](periodic-global-reference.md). FIRI separates static cells and current pedestrian hulls; timed SAT handles
-future pedestrian occupancy independently. Current-frame polygon exclusion
-remains mandatory in production.
+The default lightweight and pedsim configuration uses the same observation to
+build separate pedestrian sweeps for each time layer. The spatial comparison
+uses current-time hulls. [Route and planning transaction](periodic-global-reference.md)
 
-`buildStatic(path,grid,dynamic_polygons={})` shares the existing separator template with four-corner static arrays. Complete strictly convex CCW polygons (3–32 vertices, diameter <=20 m) use the same stationary/support-switch/endpoint-active directions, one common separating plane and unmodified metric/MVIE certificates. Empty dynamic input retains the selected static geometry/sampling mode. Precheck all original local reference edges before inflation, then use the configured coverage-driven or legacy edge sampling with the same original-edge coverage, joins and global budgets. Whole human-cane seed vertices participate when enabled. Any reference obstruction with clearance gives `DYNAMIC_REFERENCE_BLOCKED`. Current-frame exclusion is mandatory even when timed SAT is enabled. Periodic full global A* provides detour candidates before local feasibility checks; a blocked retained reference may use a freshly certified connected prefix if the full MPPI horizon remains feasible; new candidates require complete active-length coverage. Candidate corridor/MPPI rejection retries the retained route once with current geometry. See the periodic global reference contract for scheduling and transaction.
+`buildStatic(path,grid,dynamic_polygons={})` shares the existing separator template with four-corner static arrays. Complete strictly convex CCW polygons (3–32 vertices, diameter <=20 m) use the same stationary/support-switch/endpoint-active directions, one common separating plane and unmodified metric/MVIE certificates. Empty dynamic input retains the selected static geometry/sampling mode. Precheck all original local reference edges before inflation, then use the configured coverage-driven or legacy edge sampling with the same original-edge coverage, joins and global budgets. Whole human-cane seed vertices participate when enabled. An obstructed reference can report `DYNAMIC_REFERENCE_BLOCKED`. Periodic full global A* provides detour candidates before local feasibility checks; a blocked retained reference may use a freshly certified connected prefix if the full MPPI horizon remains feasible; new candidates require complete active-length coverage. Candidate corridor/MPPI rejection retries the retained route once with current geometry. See the periodic global reference contract for scheduling and transaction.
 
 `Result::has_dynamic_input` prevents `CorridorFailureCapture::saveOnce` from saving a static-only file even for an otherwise eligible numeric failure. It returns SKIPPED with `DYNAMIC_INPUT_NOT_CAPTURED`, without consuming the static capture latch. Manager also suppresses such capture and logs the limitation. Existing v1/v2 snapshots replay point/edge mode; v3 also records footprint/sampling/root yaw; exact dynamic runtime replay is **not implemented**. Dynamic regressions preserve complete polygons as source fixtures instead.
 
-## Obstacle-triggered route recovery
+## Reference search
 
-### Search-local static comfort distance field (2026-10-27)
-
-Planner-3 initial/recovery A* now derives its soft wall-distance cost from
-`CorridorDistanceField` in plan_env (C++ namespace `cane_planner`), built from the SAME
-selected `getStaticCorridorGrid` classifier as the hard whole-cell certificate.
-Do not substitute raw 3D ESDF distances or omit unknown/model/map-boundary rules.
-The field is unsigned: blocked cells and domain exterior have zero comfort
-distance; only free-space distance is needed for this cost. Mark complete closed
-cells on a half-native-bin lattice and apply a separable exact squared Euclidean
-transform. Distances at those samples are exact up to roundoff. Bilinear lookup
-between samples approximates whole-cell distance with absolute error bounded by
-native_resolution*sqrt(2)/4 (about 3.54 cm at 0.1 m); this is NOT a hard certificate.
-Retain complete-edge midpoint integration, nonnegative metre costs, the existing
-sigma/weight meaning, and the Euclidean lower-bound heuristic.
-
-Initial A* and legacy searchRecovery lazily build native-spaced tiles with cores up to 64 bins and halos of
-ceil((sigma+clearance)/native)+1 bins. A cropped side cannot affect the truncated
-cost inside its core; real map boundaries still contribute. Reduce core size to
-respect existing finite snapshot budgets and reject unsupported configurations
-before expanding. Bound tile work and check the recovery deadline before and
-after construction. Clear all fields at every search entry/reset, parameter reload,
-clearance change and collision-source replacement. Cache lifetime is one search,
-not one pedestrian frame or one process; this avoids stale local-map/backend data
-without introducing a revision contract for every map producer. No dynamic polygon
-is rasterized into this field. Hard edge/polygon checks, current-root-hull FIRI and
-source-age/execution authorization remain authoritative and unchanged.
-
-Regressions must exercise actual recovery call counters (map extractions scale
-with tiles, not soft edges), exact lattice distances vs independent whole-cell
-geometry, interpolation bounds, true/cropped boundaries, map changes between
-searches, invalid/replaced sources, selected unknown/ESDF/local classifications,
-exact goals and manager expiry/rebuild/STOP cases. Faster COM search does not
-guarantee a footprint-valid recovery route: inspect REBUILD_FAILED separately from
-TIMEOUT and never weaken FIRI to make a benchmark pass.
-
-`Astar::searchRecovery(start,goal,polygon,steady_deadline)` reuses the existing search and static certificates. The immutable query polygon is validated as complete strictly convex CCW geometry (3–32 vertices, finite bounded coordinates); continuous segment/polygon clipping rejects closed intersections and segment-edge distances enforce the same FIRI clearance. Empty overlay does not affect the static objective/edge decisions. No overlay persists beyond the call, including timeout/failure. Dynamic geometry is hard-only, never a new comfort penalty. Recovery output must end at the exact actual final goal; partial horizon success is returned as `INCOMPLETE_PATH` with empty output, never committed.
-
-Default planner 3 now refreshes the full global reference periodically, before
-MPPI and independent of its success. The legacy searchRecovery API above remains
-covered for tests; production uses point-reference searchGlobalReference from
-actual CoM to exact final goal with a temporary current pedestrian overlay.
-See [periodic-global-reference.md](periodic-global-reference.md) for full-map
-point search, scheduling, candidate validation and authorized commit. Accepted
-observation locking, generation/stamp/receipt checks, .5s freshness and frozen
-STOP remain. Preview never triggers search. Search failure may retain the old
-route only after all current-cycle FIRI/MPPI/execution checks pass.
-
+Planner 3 periodically searches for a route to the exact final goal. Each query
+carries a copy of its static grid and accepted observations. The SANDO default
+uses the local observation window and temporary pedestrian heat. The comparison
+search can use a distance field for static comfort scoring. Route adoption
+requires current corridor and execution checks.
+[Periodic global reference](periodic-global-reference.md)
 
 ## Output and safety limits
 
@@ -123,7 +81,14 @@ Body/social outlines share `/mpc/convex_corridor` MarkerArray with stable namesp
 
 Metric positions 0–25 retain their indices. Field 5 now counts timed SAT rejects; field 19 indicates spatial-only mode (zero when timed SAT is active). Fields 23=source enabled, 24=active corridor feasible, 25=FailureReason enum. Timed fields 26–29 are documented in the timed checker contract. Legacy MPPI validity/cost fields describe the evaluated rollout; if data expires after MPPI, field 24 is false and STOP reason is authoritative. Stop/debug text distinguishes `DYNAMIC_REFERENCE_BLOCKED`, `DYNAMIC_DATA_INVALID`, static invalidity and no feasible rollout.
 
-The timed checker adds hard feasibility checks without changing motion costs or the LFPC STOP serializer. Spatial generation protects the actual current human-cane envelope in one region; predicted COM samples and support feet need corridor-union containment; the manager invalidates/rebuilds spatial geometry when its selected map changes, while predicted full envelopes are checked only against pedestrians at matching times. Invalid or expired data withholds integration and preserves the lightweight STOP heartbeat. FIRI always excludes current pedestrian hulls, even with timed SAT enabled. Translate accepted source hulls by velocity times source age to each generation epoch; keep the original source hull for future timed SAT. A* supplies spatial detours around current occupancy. A blocked retained reference may use its freshly certified connected prefix while asynchronous search/validation is pending, only if the full MPPI horizon and execution checks fit. Otherwise stop; never substitute a static-only corridor. New candidates require complete active-length coverage before commit. Geometry/MPPI candidate rejection retries the retained route once; invalid or expired source data still stops. Neither mode provides physical braking. Navigation evidence requires runtime checks beyond geometry/unit tests.
+The default time-layered corridor checks COM samples and support feet against
+the certified spatial union and scores deviation from the matching time layer.
+The spatial comparison protects the actual human-cane envelope at the first region.
+The manager rechecks the selected map revision before execution. Timed SAT
+translates each original hull using source age and path sample time. Invalid or
+expired data withholds integration and preserves the STOP heartbeat. A candidate
+route may replace the current reference after passing the active checks.
+[LFPC MPPI and execution](lfpc-mppi.md)
 
 ## Initial planner-3 goal activation transaction
 

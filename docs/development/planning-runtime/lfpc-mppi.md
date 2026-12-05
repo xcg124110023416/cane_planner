@@ -222,7 +222,8 @@ each actual advance. Reoptimize steering at support boundaries, not each timer t
 
 ## Diagnostics and visualization
 
-Optional lightweight steering-response experiments are applied **after** nominal
+The optional steering-delay diagnostic reproduces a known limitation. Delay
+compensation is outside the current project scope. It is applied **after** nominal
 MPPI selection, not inside its cost or rollout model. `human_response/enabled`
 defaults false; `human_response/reaction_delay` defaults .3 seconds. The response
 queue stores absolute headings with issue/release times. At a support boundary,
@@ -289,9 +290,9 @@ Keep local-arrival suffix cost/full-horizon checks, true final termination,
 timed crossing/latency and real manager transaction/STOP/arrival tests.
 
 Measure the full-footprint overhead with the opt-in same-budget benchmark in
-docs/PLANNER3_CORRIDOR_USAGE.md. The earlier center/circle benchmark remains in
-[lfpc-timed-collision.md](./lfpc-timed-collision.md); historical lightweight launch
-evidence is recorded in docs/LFPC_MPPI_VALIDATION.md.
+[the corridor usage guide](../../PLANNER3_CORRIDOR_USAGE.md). The earlier
+center/circle benchmark and lightweight launch results are indexed in
+[historical experiments](../../archive/README.md).
 Finite sampling can miss feasible routes. Fixed gait does not add waiting/speed
 actions. Current-frame DWCG excludes currently occupied pedestrian space even if timed SAT
 predicts it will later be vacated; timed SAT remains an additional future check.

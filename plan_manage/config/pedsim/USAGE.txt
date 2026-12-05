@@ -17,7 +17,9 @@ another unused port. --no-rviz runs without the RViz window for unattended tests
 The entry script currently contains a machine-specific primary workspace path;
 adjust that path when deploying elsewhere.
 
-OPTIONAL HUMAN STEERING DELAY
+HISTORICAL STEERING DELAY TEST
+The optional disturbance reproduces a known limitation. Modeling and compensating
+user reaction delay are outside the current project scope.
 Append --human-response --reaction-delay 0.3 to enable only steering response
 delay in the lightweight LFPC plant. Omit both flags for the ideal baseline;
 --human-response --reaction-delay 0.0 is the zero-delay control. This flag is

@@ -2,7 +2,11 @@
 
 ## RViz configuration
 
-Keep operator display configuration under the owning package's `config/` directory. `plan_manage/config/replan.rviz` is the primary runtime view; `traj.rviz`, `plan_ctrl2/launch/check_urdf.launch`, and `Utils/map_generator/launch/test.rviz` are package-specific alternatives.
+Keep operator display configuration under the owning package's `config/` directory.
+Lightweight Planner 3 with SANDO and projected occupancy uses
+`plan_manage/config/planner3_sando.rviz`. The pedsim blank arena uses
+`pedsim.rviz` for its scene editor. The office pedsim entry and the standard
+RViz launcher default use `replan.rviz`.
 
 The primary config uses `world` as the fixed frame and includes controls for `SetInitialPose`, `SetGoal` (`/move_base_simple/goal`), and `PublishPoint`. Preserve frame names and display topic names when editing it. Group displays by their existing purpose: map/sensor clouds, planner paths/samples, dynamic obstacles, TF/robot model, and controller markers.
 

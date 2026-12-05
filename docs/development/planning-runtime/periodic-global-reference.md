@@ -1,7 +1,6 @@
 # Periodic full global reference (planner 3)
 
-Approved 2026-10-28. Supersedes the local-repair runtime in
-[time-triggered-local-repair.md](time-triggered-local-repair.md).
+Planner 3 refreshes the route to the final goal independently of local MPPI success.
 
 ## Scheduling and search
 
@@ -22,44 +21,21 @@ value in a background worker, without a live manager, map, Astar object or mutex
 Projected 2D occupancy snapshots crop the aligned map by integer index, using the
 same inflated-occupancy and known-region masks as point queries. The planner and
 execution checks share this grid reader.
-The synchronous searchGlobalReference wrapper remains for algorithm callers.
-Search covers the full selected map bounds, from the request's actual
-CoM to exact end_pt. It does not inspect an old blocked interval, crop around a
-previous route, preserve a suffix, require a collision witness or await MPPI
-failure. The old repairLocalReference runtime/API is removed. Legacy searchRecovery
-is retained for historical tests; planner 3 does not call it.
+The synchronous `searchGlobalReference` wrapper remains available for algorithm callers.
+Reference search uses a 2D lattice of CoM positions and terminates at the exact goal.
+The lightweight and pedsim defaults use SANDO heat for initial and periodic A*.
+Current pedestrian body rectangles are hard obstacles. Predicted pedestrian motion
+and static occupancy boundaries contribute heat to the edge cost via the destination
+cell. This mode defaults to projected occupancy with ESDF disabled.
+[Launch and details](../../../README.md#sando-热力图-a-仿真)
 
-Build accepted pedestrian geometry ONCE before search, under dynObsMutex. Translate
-that exact hull by original velocity times source age at search start. The job
-uses it as the current-occupancy overlay and the starting hull for prediction.
-Do not persist it in the map. Continue to use the original hull/velocity for timed
-MPPI and execution-age SAT. Empty fresh
-frames and disabled source perform static global searches; missing/invalid/stale
-input cannot trigger a search or execute.
-
-Search is over 2D lattice positions, from exact actual CoM to exact goal.
-The reference is a point polyline, not an oriented future human-cane sweep.
-Check its straight segments against whole occupied cells and the convex current
-pedestrian overlay via separating support intervals. Current hull containment is
-FIRI's root constraint. Timed MPPI and execution retain their existing checks.
-Routing margin remains existing clearance plus one search bin. Use the Euclidean
-heuristic, finite allocations and cooperative deadline.
-
-Periodic A* estimates time from the candidate's geometric path length and the
-nominal step length divided by LFPC step duration. The prediction horizon is the
-MPPI step count times LFPC step duration. Within that horizon, test the whole
-edge against the linearly moving pedestrian hull at matching times. A contact
-adds `astar/w_pedestrian_prediction * edge_length` once, including on the final
-goal connector. The default weight is 4, and 0 disables this cost. The search
-keeps one best cost label per cell, so different arrival times at a cell are not
-exhaustively explored.
-
-The lightweight simulation's optional `astar_sando_heatmap` uses SANDO's spatial
-heat for both initial and periodic A*. The current pedestrian body box is a hard
-obstacle. Samples of its predicted motion and static occupancy boundaries contribute
-heat to each grid cell. The A* edge cost uses the destination cell's heat. This
-mode skips the search-scoped comfort distance field and defaults to the projected
-occupancy map with ESDF computation disabled. [Launch command and details](../../../README.md#sando-热力图-a-实验)
+For the non-SANDO comparison, the immutable query carries the current pedestrian
+hulls, translated to the search epoch, as a hard overlay. Its forecast uses the LFPC
+nominal speed and step duration. Within the MPPI horizon, a segment that intersects
+a moving hull at the estimated arrival time adds
+`astar/w_pedestrian_prediction * edge_length` once. The default weight is 4.
+The hard edge checks cover whole occupied cells and use the configured route margin.
+The original pedestrian observation is used for execution-age collision checks.
 
 Lightweight SANDO simulation reads the projected static cells inside the
 configured local map update range. Initial and background A* keep the map
@@ -71,11 +47,11 @@ and checks sampled positions against the current window. Each window is
 centered on the pose used to construct it. The PCD supplies a range-limited
 snapshot, without ray occlusion or observation history.
 
-One selected static-grid snapshot, one search-scoped comfort field and cached
+Each search uses a static-grid snapshot and cached
 point/segment certificates.
 Occupancy prefix sums may skip an AABB only when every covered
-cell is free. Preserve full SAT/cell checking otherwise. Comfort distance only
-changes cost. Deadline <=.2s and, when source enabled, half remaining original
+cell is free. Preserve full SAT/cell checking otherwise. The comparison search
+uses a search-scoped comfort field as a soft cost. Deadline <=.2s and, when source enabled, half remaining original
 header/receipt freshness. Grid/field work is bounded but not preemptible; check
 deadline after it and inside expansion, geometry, prefix and comfort loops.
 
@@ -88,12 +64,12 @@ future. Old-revision, wrong-enable-mode, clock-invalid and originally expired
 results cannot become candidates. A new observation generation alone does not
 invalidate spatial guidance: the result is never execution authorization. Reattach
 its full path to the nearest segment from the CURRENT actual CoM, then certify
-that connector using current current-frame FIRI. The worker has no manager capture, so
+that connector with the current FIRI result. The worker has no manager capture, so
 its bounded shutdown completion cannot access destroyed runtime state.
 
 Under one nonrecursive accepted-observation lock: capture current frame, build
-geometry, poll/schedule global work, build current-frame FIRI on candidate (or retained)
-active-length reference, seed copied LFPC, timed MPPI, original-frame authorization,
+geometry, poll and schedule global work, build FIRI for the candidate or retained
+reference, seed copied LFPC, run MPPI and check original-frame authorization,
 execution-epoch revalidation and route commit. Lightweight mode queues the first
 support phase without moving the plant; other adapters retain immediate integration.
 A new candidate resets optimizer warm start, never actual LFPC state. Its target
@@ -108,11 +84,12 @@ fallback; rejected candidates never replace the authoritative route. Invalid or
 expired observations still withhold execution. Keep STOP heartbeat, current-root
 containment, timed pedestrian envelopes, COM/foot certified-corridor-union checks and selected-map revision validation and exact goal.
 
-Default spatial FIRI and its preview separate static cells and accepted current pedestrian
-hulls. Timed collision enable does not remove spatial pedestrian exclusion.
+With the default time-layered corridor, FIRI separates each layer
+from static cells and the pedestrian envelopes swept during that interval.
+The spatial comparison separates static cells and accepted current pedestrian hulls.
 Nonempty frames report CURRENT_FRAME; empty/disabled frames remain STATIC_BASE.
-New global candidates require complete active-length FIRI. For the retained
-reference, adaptive FIRI may return a connected independently certified prefix
+In spatial mode, new global candidates require complete active-length FIRI.
+For the retained reference, adaptive FIRI may return a connected independently certified prefix
 when a farther geometric obstruction prevents full coverage. The full MPPI
 prediction and execution checks must fit that fresh prefix; otherwise STOP.
 Never substitute a static-only corridor or accept invalid/numerical/expired work

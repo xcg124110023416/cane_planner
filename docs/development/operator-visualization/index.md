@@ -16,11 +16,14 @@ There is no web frontend in this repository. Operator-facing work belongs in RVi
 
 ## Operator interaction
 
-RViz is the primary operator UI. `plan_manage/launch/rviz.launch` starts `plan_manage/config/replan.rviz`; operators set targets with RViz's `2D Nav Goal`, which publishes `/move_base_simple/goal`. `plan_manage/script/teleop_cmd.py` is a ROS/Python utility for converting goals into waypoints and marker output.
+RViz is the primary operator UI. The simulation launcher selects its display
+configuration and passes it to `plan_manage/launch/rviz.launch`. Operators set
+targets with `2D Nav Goal`, which publishes `/move_base_simple/goal`.
 
 ## Evidence files
 
-- `plan_manage/config/replan.rviz`
+- `plan_manage/config/planner3_sando.rviz`
+- `plan_manage/config/pedsim.rviz`
 - `plan_manage/launch/rviz.launch`
 - `plan_manage/launch/sim_kin_replan.launch`
 - `plan_manage/src/planner_manager.cpp`

@@ -62,31 +62,9 @@ flowchart LR
 
 配对实验可在轻量仿真设置 `mpc_random_seed:=0`，在 pedsim 启动器设置 `--mpc-seed 0`。阶段 3 记录了迎面、横穿与双人交会的完整导航结果，并提供在相同规划输入上重放分组决策的工具。[实验方法与结果](docs/PLANNER3_MPPI_STAGE3_RESULTS.md)
 
-### 可选的转向反应延迟实验
+### 已知局限
 
-planner 3 的轻量仿真默认仍使用理想执行。追加 `human_response_enable:=true human_reaction_delay:=0.3` 可只启用**转向引导反应延迟**，例如：
-
-```bash
-roslaunch plan_manage sim_kin_replan.launch \
-  planner:=3 use_pedestrians:=true pedestrian_scenario:=dwcg_crossing \
-  human_response_enable:=true human_reaction_delay:=0.3
-```
-
-pedsim 启动器使用同一执行模型：
-
-```bash
-bash "$(rospack find plan_manage)/scripts/start_pedsim_navigation.sh" \
-  start --world blank --scenario crowd_5 --pedestrian-mode independent \
-  --human-response --reaction-delay 0.3
-```
-
-提示到期前，模拟人沿已响应的方向继续 LFPC 行走，到期后在下一个步态边界采用新提示。规划始终从实际 LFPC 状态开始，不把实际位置拉回预测轨迹；名义步长参数不变，转向增益、转速限制、步长扰动等其他因素本轮不启用。去掉上述参数就是原理想跟随对照，启用后设置延迟 `0.0` 则为零延迟对照。
-
-RViz **MPC_HumanResponse** 的黄色箭头表示最新引导方向，蓝色箭头表示实际朝向，文字显示配置延迟、最近一次实际生效延迟及保护介入次数。LFPC 只能在步态边界转向，实际延迟包含边界等待、规划和回调耗时，可能大于配置值。`/mpc/human_response_diagnostics` 记录提示发出、选中与实际执行的时间；录制脚本已包含它。
-
-延迟动作仍须通过实际首步的空间走廊和时间碰撞检查；失败时保留原安全冻结机制，并计为一次连续保护介入。**这不是停步反应或制动仿真**，不能把保护冻结后的到达当作无干预跟随成功。完整范围与验证记录见 [转向反应延迟仿真](docs/PLANNER3_HUMAN_RESPONSE_SIMULATION.md)。
-
-当前 MPPI 尚未补偿响应延迟。已测转弯场景中，理想与零延迟模式均到达，0.3 s 延迟模式出现反复修正且 45 s 内未到达；这属于本实验要测量的跟随退化，不能把启用延迟当作避障性能改进。
+真人接收转向提示后需要时间才能改变行走方向。Planner 3 按名义步态规划，延迟建模、补偿与控制方案属于本项目当前范围之外。现有仿真扰动默认关闭，用于复现已有观测。一次转弯测试加入 0.3 s 延迟后反复修正，45 s 内未到达。[历史测试与复现方式](docs/PLANNER3_HUMAN_RESPONSE_SIMULATION.md)
 
 ### 行人输入与适用范围
 
@@ -111,7 +89,7 @@ Pᵢ = P₀ + v × [(执行时间原点 − 观测时间戳) + τᵢ]
 
 默认启用首步时间同步检查。轻量仿真可追加 `mpc_timed_rollout_reject:=true` 恢复全预测期硬拒绝，pedsim 启动器对应 `--timed-rollout-reject`。完整人杖尺寸通过 `human_cane_*` 启动参数调整，`mpc_timed_robot_radius` 仅在关闭完整人杖模型的对照模式中生效。RViz **MPC_TimedCollision** 中同色机器人轮廓与行人凸包对应同一未来时刻，颜色由青到紫，文字标注 `+τ s`；STOP 时红色 `Rejected` 表示一个被拒绝的碰撞样本。最多显示十组预测，完整采样通过 `/mpc/timed_best_path` 输出，各 `PoseStamped.header.stamp` 为时间原点加 `τᵢ`。
 
-当前周期全局刷新的结果见 [全局刷新验证记录](docs/PLANNER3_GLOBAL_REFRESH_VALIDATION.md)；[局部修路验证记录](docs/PLANNER3_LOCAL_REPAIR_VALIDATION.md) 保留上一版本的历史结果。此前 MPPI 的测试、性能与运行证据见 [MPPI 验证记录](docs/LFPC_MPPI_VALIDATION.md)；[时间碰撞检查初版记录](docs/LFPC_TIMED_COLLISION_VALIDATION.md) 保留原 beam 版本的历史结果。
+当前 A* 刷新和执行衔接见[周期全局参考刷新](docs/development/planning-runtime/periodic-global-reference.md)。
 
 使用空间走廊做对照时，走廊表示静态障碍与当前行人凸包之外的自由空间，执行首步仍做时间同步检查。轻量仿真按模型时间逐段执行，保留原 LFPC 离散化决定的有效步时。延迟时单次最多推进 40 ms。执行中受阻会冻结实际位置和步态阶段，后续有效观测复检通过才恢复。检查使用离散姿态。
 
@@ -285,7 +263,7 @@ roslaunch plan_manage kin_replan.launch planner:=2
 
 **planner 3 的实机控制链尚未接通。** 当前 `L1_controller_v2` 只为 planner 1、2 订阅路径，未订阅 planner 3 的局部控制路径或 STOP 建议；非 Gazebo 的 planner 3 仍包含仿真式状态推进。`/mpc/path` 是累积轨迹，`/mpc/best_traj` 是可视化 Marker，均不是已经接入 L1 的滚动控制路径。
 
-待完成内容包括真实里程计重锚定、局部控制路径发布、L1 订阅、STOP 接入和串口输出处理。现有 [实机接入计划](docs/PLANNER3_MPC_REAL_HARDWARE_PLAN.md) 与 [L1 自适应前瞻方案](docs/MPC_L1_ADAPTIVE_LOOKAHEAD_PLAN.md) 可作为设计背景，其中旧 MPPI 参数和部分状态描述需按当前代码核对。
+实机闭环仍需完成真实位姿重锚定、规划输出与串口控制的对接，以及停步响应验证。
 
 ## Planner 3 参数
 
@@ -301,7 +279,7 @@ roslaunch plan_manage kin_replan.launch planner:=2
 | `mpc/random_seed` | `0` | 初始化随机种子；运行中不逐周期重新播种 |
 | `mpc/timed_collision_enable` | `true` | 启用 MPC 行人匀速预测几何 |
 | `mpc/timed_rollout_reject` | `false` | 开启时以全预测期 SAT 筛选轨迹；默认仅在首步执行前复检 |
-| `mpc/timed_corridor_enable` | `false` | 用各层空间并集约束全程，按各步对应层计算越界软代价 |
+| `mpc/timed_corridor_enable` | 轻量仿真与 pedsim 为 `true`，公共入口缺省为 `false` | 用各层空间并集约束全程，按各步对应层计算越界软代价 |
 | `mpc/timed_corridor_violation_weight` | `6.0` | 各步预测的时间层越界代价权重 |
 | `mpc/timed_corridor_footprint_check` | `false` | 加权后对完整人杖凸包检查全程时间层 |
 | `human_response/enabled` | `false` | 仅轻量 planner 3：启用实际 LFPC 转向响应延迟 |
@@ -419,9 +397,7 @@ rosrun path_searching convex_corridor_replay /path/to/failure.snapshot
 
 当前运行约定见 [docs/development/planning-runtime/](docs/development/planning-runtime/index.md)，重点是 [静态 FIRI](docs/development/planning-runtime/static-firi-corridor.md)、[周期全局参考刷新](docs/development/planning-runtime/periodic-global-reference.md) 和 [行人观测事务](docs/development/planning-runtime/current-frame-pedestrian-corridor.md)。FIRI 改编代码的来源与许可见 [FIRI_NOTICE](path_searching/FIRI_NOTICE)。
 
-项目已撤下 Trellis 工作流，直接使用 Codex 进行开发与验证。旧任务、研究记录和集成文件保留在 [历史归档](docs/archive/trellis/README.md)。
-
-`docs/archive/`、`docs/superpowers/` 和 [混合场景调试记录](docs/MIXED_CORRIDOR_DEBUG_NOTES.md) 保留历史方案与实验记录；其中的 DRF-MPPI、时空走廊、旧参数和验证结果不能直接作为当前 planner 3 的运行说明。
+[历史实验索引](docs/archive/README.md)提供旧版本的实验结果及原始记录位置。
 
 <details>
 <summary>早期系统图与实验展示</summary>
