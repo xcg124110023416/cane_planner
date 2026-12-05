@@ -3,54 +3,20 @@
   <arg name="pedestrian_speed" default="-1"/>
   <arg name="pedestrian_speeds" default="[]"/>
   <arg name="map_pcd" default="$(find map_generator)/resource/office2_modify.pcd"/>
-  <arg name="use_static_global_map" default="false"/>
   <arg name="visualize" default="true"/>
-  <arg name="astar_pedestrian_weight" default="4.0"/>
-  <arg name="timed_corridor_preview" default="false"/>
-  <arg name="human_response_enable" default="false"/>
-  <arg name="human_reaction_delay" default="0.3"/>
-  <arg name="mpc_timed_rollout_reject" default="false"/>
-  <arg name="mpc_timed_corridor_enable" default="false"/>
-  <arg name="mpc_timed_corridor_footprint_check" default="false"/>
-  <arg name="mpc_timed_corridor_violation_weight" default="6.0"/>
-  <arg name="mpc_margin_cost_enable" default="false"/>
-  <arg name="mpc_d_corridor_comfort" default="0.25"/>
-  <arg name="mpc_w_corridor_margin" default="6.0"/>
-  <arg name="mpc_random_seed" default="0"/>
-  <arg name="mpc_passing_mode_enable" default="false"/>
-  <arg name="mpc_passing_interact_dist" default="2.8"/>
-  <arg name="mpc_passing_min_winding" default="0.30"/>
-  <arg name="mpc_passing_min_distance_change" default="0.10"/>
   <arg name="enable_scene_editor" default="false"/>
   <arg name="pedestrians_avoid_robot" default="true"/>
   <arg name="scene_description" default=""/>
   <arg name="scene_context" default="$(find plan_manage)/config/pedsim/blank_scenarios.yaml"/>
   <arg name="remember_last" default="true"/>
   <arg name="editor_state_file" default=""/>
-  <include file="$(find plan_manage)/launch/sim_kin_replan.launch">
+  <!-- Inherit planner defaults and pass through explicitly supplied launch overrides. -->
+  <include file="$(find plan_manage)/launch/sim_kin_replan.launch" pass_all_args="true">
     <arg name="planner" value="3"/>
     <arg name="use_pedestrians" value="true"/>
     <arg name="pedestrian_source" value="pedsim"/>
     <arg name="static_map_pcd" value="$(arg map_pcd)"/>
     <arg name="simulation_map_pcd" value="$(arg map_pcd)"/>
-    <arg name="use_static_global_map" value="$(arg use_static_global_map)"/>
-    <arg name="visualize" value="$(arg visualize)"/>
-    <arg name="astar_pedestrian_weight" value="$(arg astar_pedestrian_weight)"/>
-    <arg name="timed_corridor_preview" value="$(arg timed_corridor_preview)"/>
-    <arg name="human_response_enable" value="$(arg human_response_enable)"/>
-    <arg name="human_reaction_delay" value="$(arg human_reaction_delay)"/>
-    <arg name="mpc_timed_rollout_reject" value="$(arg mpc_timed_rollout_reject)"/>
-    <arg name="mpc_timed_corridor_enable" value="$(arg mpc_timed_corridor_enable)"/>
-    <arg name="mpc_timed_corridor_footprint_check" value="$(arg mpc_timed_corridor_footprint_check)"/>
-    <arg name="mpc_timed_corridor_violation_weight" value="$(arg mpc_timed_corridor_violation_weight)"/>
-    <arg name="mpc_margin_cost_enable" value="$(arg mpc_margin_cost_enable)"/>
-    <arg name="mpc_d_corridor_comfort" value="$(arg mpc_d_corridor_comfort)"/>
-    <arg name="mpc_w_corridor_margin" value="$(arg mpc_w_corridor_margin)"/>
-    <arg name="mpc_random_seed" value="$(arg mpc_random_seed)"/>
-    <arg name="mpc_passing_mode_enable" value="$(arg mpc_passing_mode_enable)"/>
-    <arg name="mpc_passing_interact_dist" value="$(arg mpc_passing_interact_dist)"/>
-    <arg name="mpc_passing_min_winding" value="$(arg mpc_passing_min_winding)"/>
-    <arg name="mpc_passing_min_distance_change" value="$(arg mpc_passing_min_distance_change)"/>
     <arg name="rviz_config" value="$(eval find('plan_manage') + ('/config/pedsim.rviz' if arg('enable_scene_editor') else '/config/replan.rviz'))"/>
   </include>
   <include file="$(find plan_manage)/launch/pedsim_single_source.launch">
