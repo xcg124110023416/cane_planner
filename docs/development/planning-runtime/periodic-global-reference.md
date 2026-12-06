@@ -26,7 +26,11 @@ Reference search uses a 2D lattice of CoM positions and terminates at the exact 
 The lightweight and pedsim defaults use SANDO heat for initial and periodic A*.
 Current pedestrian body rectangles are hard obstacles. Predicted pedestrian motion
 and static occupancy boundaries contribute heat to the edge cost via the destination
-cell. This mode defaults to a projection of the inflated local simulation cloud with ESDF disabled.
+cell. The simulation launch defaults to `astar/sando_pedestrian_heat_weight=4.0`.
+The search scales each pedestrian's heat before choosing the hottest contribution
+from the walls and all pedestrians. Each cell has a single heat value for the
+whole search. This mode defaults to a projection of the inflated local simulation
+cloud with ESDF disabled.
 [Launch and details](../../../README.md#sando-热力图-a-仿真)
 
 For the non-SANDO comparison, the immutable query carries the current pedestrian

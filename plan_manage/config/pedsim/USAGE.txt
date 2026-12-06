@@ -12,6 +12,8 @@ pedsim and the observation bridge (historical node name pedsim_single_bridge) on
 Planner 3 inherits the lightweight simulator's defaults, including SANDO A*,
 the 11 x 11 m observation window and time-layered corridors. The existing
 --timed-corridor flag is still accepted.
+--astar-pedestrian-heat-weight WEIGHT scales SANDO pedestrian heat. The default
+is 4.0. Use 1.0 for the original heat and 0.0 to clear pedestrian heat.
 It refuses an occupied port and never attaches to 11311. --port PORT selects
 another unused port. --no-rviz runs without the RViz window for unattended tests.
 The entry script currently contains a machine-specific primary workspace path;

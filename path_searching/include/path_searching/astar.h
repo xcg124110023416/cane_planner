@@ -199,6 +199,7 @@ namespace cane_planner
       std::vector<Eigen::Vector2d> obstacle_velocities;
       double pedestrian_weight=0., reference_speed=0., prediction_horizon=0.;
       bool sando_heatmap=false;
+      double sando_pedestrian_heat_weight=1.;
       bool capture_heatmap=false;
       double resolution=.1, clearance=.002, weight=0., sigma=.8;
       int allocate_num=0;
