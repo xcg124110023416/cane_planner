@@ -26,7 +26,7 @@ Reference search uses a 2D lattice of CoM positions and terminates at the exact 
 The lightweight and pedsim defaults use SANDO heat for initial and periodic A*.
 Current pedestrian body rectangles are hard obstacles. Predicted pedestrian motion
 and static occupancy boundaries contribute heat to the edge cost via the destination
-cell. This mode defaults to projected occupancy with ESDF disabled.
+cell. This mode defaults to a projection of the inflated local simulation cloud with ESDF disabled.
 [Launch and details](../../../README.md#sando-热力图-a-仿真)
 
 For the non-SANDO comparison, the immutable query carries the current pedestrian
@@ -37,7 +37,7 @@ a moving hull at the estimated arrival time adds
 The hard edge checks cover whole occupied cells and use the configured route margin.
 The original pedestrian observation is used for execution-age collision checks.
 
-Lightweight SANDO simulation reads the projected static cells inside the
+Lightweight SANDO simulation reads inflated local cloud columns inside the
 configured local map update range. Initial and background A* keep the map
 extent and goal, assuming cells beyond that window are free. The heatmap
 marker uses the exact observed cell indices saved with the search snapshot.

@@ -28,7 +28,7 @@ Panels:
   - Class: rviz/Time
     Name: Time
     SyncMode: 0
-    SyncSource: static_global_occupied_for_astar
+    SyncSource: PointCloud2
 Preferences:
   PromptSaveOnExit: false
 Toolbars:
@@ -68,7 +68,7 @@ Visualization Manager:
           Color: 186; 189; 182
           Color Transformer: FlatColor
           Decay Time: 0
-          Enabled: false
+          Enabled: true
           Invert Rainbow: false
           Max Color: 255; 255; 255
           Min Color: 0; 0; 0
@@ -83,7 +83,7 @@ Visualization Manager:
           Unreliable: false
           Use Fixed Frame: true
           Use rainbow: true
-          Value: false
+          Value: true
         - Alpha: 1
           Autocompute Intensity Bounds: true
           Autocompute Value Bounds:
@@ -145,7 +145,7 @@ Visualization Manager:
           Autocompute Value Bounds:
             Max Value: 1.4500000476837158
             Min Value: -0.25
-            Value: true
+            Value: false
           Axis: Z
           Channel Name: intensity
           Class: rviz/PointCloud2
@@ -161,7 +161,7 @@ Visualization Manager:
           Queue Size: 10
           Selectable: true
           Size (Pixels): 3
-          Size (m): 0.10999999940395355
+          Size (m): 0.10000000149011612
           Style: Boxes
           Topic: /sdf_map/occupancy_local_inflate
           Unreliable: false
@@ -236,7 +236,7 @@ Visualization Manager:
           Color: 180; 180; 180
           Color Transformer: FlatColor
           Decay Time: 0
-          Enabled: true
+          Enabled: false
           Invert Rainbow: false
           Max Color: 255; 255; 255
           Min Color: 0; 0; 0
@@ -251,7 +251,7 @@ Visualization Manager:
           Unreliable: false
           Use Fixed Frame: true
           Use rainbow: false
-          Value: true
+          Value: false
         - Alpha: 0.44999998807907104
           Autocompute Intensity Bounds: true
           Autocompute Value Bounds:
@@ -522,14 +522,14 @@ Visualization Manager:
       Marker Topic: /astar/sando_heatmap
       Name: Astar_SandoHeatmap
       Namespaces:
-        {}
+        sando_heatmap: true
       Queue Size: 1
       Value: true
     - Alpha: 1
       Buffer Length: 1
       Class: rviz/Path
       Color: 0; 0; 255
-      Enabled: false
+      Enabled: true
       Head Diameter: 0.30000001192092896
       Head Length: 0.20000000298023224
       Length: 0.30000001192092896
@@ -548,7 +548,7 @@ Visualization Manager:
       Shaft Length: 0.10000000149011612
       Topic: /mpc/path
       Unreliable: false
-      Value: false
+      Value: true
     - Alpha: 1
       Buffer Length: 1
       Class: rviz/Path
@@ -618,7 +618,11 @@ Visualization Manager:
       Marker Topic: /mpc/corridor_preview
       Name: MPC_CorridorPreview
       Namespaces:
-        {}
+        timed_layer_1: true
+        timed_layer_2: true
+        timed_layer_3: true
+        timed_layer_4: true
+        timed_layer_5: true
       Queue Size: 1
       Value: true
     - Class: rviz/MarkerArray
@@ -626,7 +630,7 @@ Visualization Manager:
       Marker Topic: /mpc/human_cane
       Name: MPC_HumanCane
       Namespaces:
-        {}
+        human_cane_current: true
       Queue Size: 1
       Value: true
     - Class: rviz/MarkerArray
@@ -650,7 +654,9 @@ Visualization Manager:
       Marker Topic: /mpc/timed_plan
       Name: MPC_TimedPlan
       Namespaces:
-        {}
+        timed_labels: true
+        timed_pedestrian: true
+        timed_robot: true
       Queue Size: 1
       Value: true
     - Class: rviz/MarkerArray
@@ -666,7 +672,7 @@ Visualization Manager:
       Marker Topic: /mpc/best_traj
       Name: MPC_BestTraj
       Namespaces:
-        {}
+        mpc_best: true
       Queue Size: 10
       Value: true
     - Class: rviz/MarkerArray
@@ -674,7 +680,9 @@ Visualization Manager:
       Marker Topic: /mpc/selected_footsteps
       Name: MPC_SelectedFootsteps
       Namespaces:
-        {}
+        selected_foot_labels: true
+        selected_left_foot: true
+        selected_right_foot: true
       Queue Size: 1
       Value: true
     - Class: rviz/Marker
@@ -901,7 +909,7 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz/XYOrbit
-      Distance: 13.431574821472168
+      Distance: 16.655153274536133
       Enable Stereo Rendering:
         Stereo Eye Separation: 0.05999999865889549
         Stereo Focal Distance: 1
@@ -909,8 +917,8 @@ Visualization Manager:
         Value: false
       Field of View: 0.800000011920929
       Focal Point:
-        X: -1.161243200302124
-        Y: 1.2212023735046387
+        X: -0.08482527732849121
+        Y: 4.093656063079834
         Z: 1.7242400645045564e-06
       Focal Shape Fixed Size: true
       Focal Shape Size: 0.05000000074505806

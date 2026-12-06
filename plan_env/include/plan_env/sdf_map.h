@@ -35,7 +35,7 @@ public:
   enum OCCUPANCY { UNKNOWN, FREE, OCCUPIED };
 
   void setDetector(const std::shared_ptr<onboardDetector::dynamicDetector>& detector);
-  void initMap(ros::NodeHandle& nh, bool update_esdf = true);
+  void initMap(ros::NodeHandle& nh, bool update_esdf = true, bool moving_cloud_window = false);
   void inputPointCloud(const pcl::PointCloud<pcl::PointXYZ>& points, const int& point_num,
                        const Eigen::Vector3d& camera_pos);
   void BuildsimulationMap(const pcl::PointCloud<pcl::PointXYZ>& points, const int& point_num,
@@ -63,6 +63,12 @@ public:
   // Pair snapshots/revisions with the producer's existing map mutex.
   std::unique_lock<std::mutex> lockDistanceMap() const;
   uint64_t distanceRevision() const { return distance_revision_; } // caller holds lockDistanceMap
+  // Moving simulation window. Call with the map locked.
+  bool updateSimulationWindow(const pcl::PointCloud<pcl::PointXYZ>& scene,
+                              const Eigen::Vector3d& center, bool scene_changed);
+  uint64_t localInflationRevision() const { return local_inflation_revision_; }
+  Eigen::AlignedBox2i localInflationBounds() const;
+  bool isInflatedColumn(int x, int y) const;
   void resetBuffer();
   void resetBuffer(const Eigen::Vector3d& min, const Eigen::Vector3d& max);
 
@@ -90,6 +96,8 @@ public:
 private:
   friend class SdfProducerTestAccess;
   uint64_t distance_revision_ = 0;
+  uint64_t local_inflation_revision_ = 0;
+  std::vector<uint8_t> local_inflated_columns_;
   void clearAndInflateLocalMap();
   void inflatePoint(const Eigen::Vector3i& pt, int step, vector<Eigen::Vector3i>& pts);
   void setCacheOccupancy(const int& adr, const int& occ);

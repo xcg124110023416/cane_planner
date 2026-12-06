@@ -9,8 +9,10 @@ SDFMap::SDFMap() {
 SDFMap::~SDFMap() {
 }
 
-void SDFMap::initMap(ros::NodeHandle& nh, bool update_esdf) {
+void SDFMap::initMap(ros::NodeHandle& nh, bool update_esdf, bool moving_cloud_window) {
   ++distance_revision_;
+  local_inflation_revision_ = 0;
+  local_inflated_columns_.clear();
   mp_.reset(new MapParam);
   md_.reset(new MapData);
   mr_.reset(new MapROS);
@@ -100,7 +102,7 @@ void SDFMap::initMap(ros::NodeHandle& nh, bool update_esdf) {
   mr_->setMap(this);
   // mr_->setDetector(detector_);
   mr_->node_ = nh;
-  mr_->init(update_esdf);
+  mr_->init(update_esdf, moving_cloud_window);
 
   caster_.reset(new RayCaster);
   caster_->setParams(mp_->resolution_, mp_->map_origin_);
@@ -121,6 +123,54 @@ void SDFMap::resetBuffer() {
 
 std::unique_lock<std::mutex> SDFMap::lockDistanceMap() const {
   return std::unique_lock<std::mutex>(mr_->map_mutex_);
+}
+
+bool SDFMap::updateSimulationWindow(const pcl::PointCloud<pcl::PointXYZ>& scene,
+                                    const Eigen::Vector3d& center, bool scene_changed) {
+  if (!center.allFinite() || !isInMap(center)) return false;
+  const Eigen::Vector3d lower = center - mp_->local_update_range_;
+  const Eigen::Vector3d upper = center + mp_->local_update_range_;
+  Eigen::Vector3i first, last;
+  posToIndex(lower, first);
+  posToIndex(upper, last);
+  boundIndex(first);
+  boundIndex(last);
+  if (local_inflation_revision_ && !scene_changed &&
+      first == md_->local_bound_min_ && last == md_->local_bound_max_) return false;
+
+  md_->local_bound_min_ = first;
+  md_->local_bound_max_ = last;
+  resetBuffer(lower, upper);
+  for (const auto& point : scene) {
+    const Eigen::Vector3d p(point.x, point.y, point.z);
+    if (!p.allFinite() || p.z() < mp_->input_min_height_ || p.z() > mp_->input_max_height_ || !isInMap(p)) continue;
+    Eigen::Vector3i cell;
+    posToIndex(p, cell);
+    if ((cell.array() < first.array()).any() || (cell.array() > last.array()).any()) continue;
+    md_->occupancy_buffer_[toAddress(cell)] = mp_->clamp_max_log_;
+  }
+  clearAndInflateLocalMap();
+  const int width = last.x() - first.x() + 1;
+  local_inflated_columns_.resize(width * (last.y() - first.y() + 1));
+  const auto& occupied = md_->occupancy_buffer_inflate_;
+  for (int y = first.y(); y <= last.y(); ++y)
+    for (int x = first.x(); x <= last.x(); ++x) {
+      const auto begin = occupied.begin() + toAddress(x, y, first.z());
+      local_inflated_columns_[(y - first.y()) * width + x - first.x()] =
+          std::any_of(begin, begin + last.z() - first.z() + 1, [](char voxel) { return voxel == 1; });
+    }
+  ++local_inflation_revision_;
+  return true;
+}
+
+Eigen::AlignedBox2i SDFMap::localInflationBounds() const {
+  return {md_->local_bound_min_.head<2>(), md_->local_bound_max_.head<2>() + Eigen::Vector2i::Ones()};
+}
+
+bool SDFMap::isInflatedColumn(int x, int y) const {
+  const auto& first = md_->local_bound_min_;
+  const int width = md_->local_bound_max_.x() - first.x() + 1;
+  return local_inflated_columns_[(y - first.y()) * width + x - first.x()];
 }
 
 void SDFMap::resetBuffer(const Eigen::Vector3d& min_pos, const Eigen::Vector3d& max_pos) {

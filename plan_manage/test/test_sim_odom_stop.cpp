@@ -171,8 +171,9 @@ public:
     static double phase(PlannerManager& m) {return m.execution_phase_;}
     static bool execute(PlannerManager& m) {std::lock_guard<std::mutex> lock(m.dynObsMutex_);return m.advanceExecutionLocked(ros::Time::now());}
     static void timer(PlannerManager& m) {m.executionCallback(ros::TimerEvent());}
-    static void startAt(PlannerManager& m,double yaw) {
+    static void startAt(PlannerManager& m,double yaw,double x=0.) {
         geometry_msgs::PoseWithCovarianceStamped::Ptr start(new geometry_msgs::PoseWithCovarianceStamped);
+        start->pose.pose.position.x=x;
         start->pose.pose.orientation=tf::createQuaternionMsgFromYaw(yaw);m.startCallback(start);
     }
     static void initializePlant(PlannerManager& m) {m.mpcSimInit();m.publishSimOdom();}
@@ -596,7 +597,7 @@ TEST_F(SimOdomTest, FivePeopleParticipateAndInvalidOrEmptyFramesClearAllMarkers)
     const auto blocked=SimOdomTestAccess::corridor(manager_);
     EXPECT_TRUE(blocked.failure_reason==ConvexCorridor::FailureReason::DYNAMIC_REFERENCE_BLOCKED ||
                 blocked.truncation_reason==ConvexCorridor::FailureReason::DYNAMIC_REFERENCE_BLOCKED);
-    addPedestrian(*msg,Eigen::Vector2d(4,2));SimOdomTestAccess::receive(manager_,msg);
+    ++msg->num;SimOdomTestAccess::receive(manager_,msg);
     EXPECT_EQ(ConvexCorridor::FailureReason::DYNAMIC_DATA_INVALID,SimOdomTestAccess::corridor(manager_).failure_reason);
     SimOdomTestAccess::receive(manager_,frame(ros::Time::now()));
     EXPECT_TRUE(SimOdomTestAccess::corridor(manager_).feasible);EXPECT_TRUE(SimOdomTestAccess::geometryEmpty(manager_));
@@ -605,6 +606,41 @@ TEST_F(SimOdomTest, FivePeopleParticipateAndInvalidOrEmptyFramesClearAllMarkers)
     for(const auto& batch:markers)for(const auto& m:batch.markers)
         fifth_deleted=fifth_deleted || (m.ns=="mpc_pedestrian_peer_force" && m.id==4 && m.action==visualization_msgs::Marker::DELETE);
     EXPECT_TRUE(fifth_deleted);
+}
+
+TEST_F(SimOdomTest, ExcessPedestriansKeepNearestFiveInWorldFrame)
+{
+    ros::Time::setNow(ros::Time(740.5));
+    SimOdomTestAccess::fullGeometrySetup(manager_,nh_);
+    SimOdomTestAccess::idleSetup(manager_,false);
+    SimOdomTestAccess::enabled(manager_,true);
+    const auto stamp=ros::Time::now();
+    SimOdomTestAccess::transform(manager_,tf::StampedTransform(
+        tf::Transform(tf::Quaternion::getIdentity(),tf::Vector3(10,0,0)),
+        stamp,"world","detector"));
+    auto msg=frame(stamp,"detector");
+    for (double world_x : {8.,2.,4.,3.,1.,5.}) {
+        addPedestrian(*msg,Eigen::Vector2d(world_x-10.,2.));
+    }
+    msg->position[3].z=9.; // Height must not affect horizontal ranking.
+
+    SimOdomTestAccess::receive(manager_,msg);
+    EXPECT_EQ("ROBOT_POSITION_UNAVAILABLE",SimOdomTestAccess::reason(manager_));
+    SimOdomTestAccess::startAt(manager_,0.,3.);
+    SimOdomTestAccess::receive(manager_,msg);
+    EXPECT_EQ("OK",SimOdomTestAccess::reason(manager_));
+    const auto observations=SimOdomTestAccess::observations(manager_);
+    const std::array<double,5> expected_x{{3.,2.,4.,1.,5.}};
+    ASSERT_EQ(expected_x.size(),observations.size());
+    for (size_t i=0; i<expected_x.size(); ++i) EXPECT_DOUBLE_EQ(expected_x[i],observations[i].position.x());
+    EXPECT_TRUE(SimOdomTestAccess::corridor(manager_).feasible);
+
+    msg->size.front().x=NAN; // An invalid far box still invalidates the source frame.
+    SimOdomTestAccess::receive(manager_,msg);
+    EXPECT_EQ("MALFORMED_FRAME",SimOdomTestAccess::reason(manager_));
+    EXPECT_TRUE(SimOdomTestAccess::observations(manager_).empty());
+    EXPECT_EQ(ConvexCorridor::FailureReason::DYNAMIC_DATA_INVALID,
+              SimOdomTestAccess::corridor(manager_).failure_reason);
 }
 
 TEST_F(SimOdomTest, FifthNewPedestrianStopsQueuedStepAndFreshEmptyResumes)

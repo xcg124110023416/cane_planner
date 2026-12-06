@@ -69,7 +69,7 @@ flowchart LR
 ### 行人输入与适用范围
 
 - `use_pedestrians:=false` 为静态模式；启用后要求持续收到有效观测。
-- 当前 planner 3 支持每帧 **零至五个行人**。新鲜空帧有效；超过五个行人、数组不匹配、非有限数值、无效时间戳或缺失 TF 均视为输入无效。
+- Planner 3 每帧最多用五个行人规划。有效帧超过五个时，按世界坐标下距人杖的水平距离保留最近五个。此时需要有效的人杖位置。新鲜空帧有效，数组不匹配、非法数值、无效时间戳或缺失 TF 仍会判整帧无效。
 - 规划坐标系为 `world`。外部观测按原始时间戳变换；默认最大观测与接收时效均为 **0.5 s**，计算结束、执行前仍需检查。
 - 未来行人凸包按观测速度匀速平移。仿真默认使用时空走廊规划，执行时使用 **LFPC 时间同步凸包碰撞检查**。
 - 与行人的预测碰撞默认使用随 LFPC 躯干朝向旋转的完整人杖刚性包络，保留离散姿态与中间转角检查；尚不覆盖采样间连续运动、手杖独立摆动、行人加速度或转向。有限 MPPI 采样没有找到可行序列，不等于证明不存在可行路径。
@@ -110,11 +110,11 @@ roslaunch plan_manage sim_kin_replan.launch planner:=3 use_pedestrians:=true \
   pedestrian_scenario:=dwcg_crossing
 ```
 
-首次和周期 A* 都用热力图给参考路径打分。墙壁和行人当前身体框不可穿越，行人未来位置和墙边的热度提高经过代价。行人预测仍取 MPPI 的时长，A* 路线作为现有五层走廊的参考。默认从仿真使用的 PCD 读取二维静态占用格，关闭局部三维 ESDF 更新和静态距离场计算。此模式用于已知地图的轻量仿真。用 `planner3_disable_esdf:=false use_static_global_map:=true` 可在同一二维占用地图上保留 ESDF 更新做对照。[热力图实现说明](docs/PLANNER3_SANDO_MIGRATION_REVIEW.md#热力图-a-前端)
+首次和周期 A* 都用热力图给参考路径打分。墙壁和行人当前身体框不可穿越，行人未来位置和墙边的热度提高经过代价。行人预测仍取 MPPI 的时长，A* 路线作为现有五层走廊的参考。默认仿真从场景 PCD 模拟局部点云，A* 和走廊共用膨胀体素投影出的二维占用格。局部三维 ESDF 更新与静态距离场默认关闭。用 `planner3_disable_esdf:=false` 可在同一局部膨胀地图上保留 ESDF 更新做对照。[热力图实现说明](docs/PLANNER3_SANDO_MIGRATION_REVIEW.md#热力图-a-前端)
 
 使用二维静态占用地图时，RViz 默认显示静态障碍、全局路径、选中局部轨迹、当前人杖轮廓和行人。**MPC_CorridorPreview** 显示五层彩色走廊和橙色行人扫掠区域，**MPC_TimedPlan** 显示沿选中轨迹预测的人杖凸包及同一时刻的行人凸包，**MPC_SelectedFootsteps** 显示这条轨迹的左右落脚点。
 
-轻量 SANDO 仿真默认按局部地图的 X、Y 更新范围，从当前人杖位置读取 PCD 栅格。默认向两侧各取 5.5 米，即 11 × 11 米。A* 保持原终点，窗口外的格子暂按空闲处理。时空走廊和执行使用同一局部范围，参考线延伸到窗口外时，走廊取窗口内的连续前缀。**Astar_SandoHeatmap** 只发布 A* 本轮读取的窗口内的热度格，颜色由蓝到黄再到红表示经过代价逐渐增大。RViz 的静态地图图层显示场景全貌，可以对照观察新障碍何时影响路线。
+轻量 SANDO 和 pedsim 默认以人杖为中心，在 X、Y 方向各取前后 5.5 米，形成 11 × 11 米的局部窗口。窗口内的点云先按高度过滤，再写入体素并膨胀。**local_inflated_obstacles** 显示同一批膨胀体素，A*、时空走廊和执行复检使用其二维投影。A* 保持原终点，窗口外暂按空闲处理，走廊只生成到窗口边界。**Astar_SandoHeatmap** 显示窗口内的热度。场景全景可用于 RViz 选点，仿真窗口暂不模拟遮挡。
 
 SANDO 仿真默认使用横切面目标。沿参考线向前取 1.2 m，范围不足时在参考段末端取横截面。候选按预计通过时间，计算到对应层区间左右边界的距离 `L` 和 `R`，用 `(|L-R|/(L+R))⁴` 衡量横向偏靠程度。该代价由 `mpc_timed_goal_balance_weight`（默认 1.0）独立加权，区间外仍按越界距离计入目标代价。可用 `mpc_lookahead_dist` 修改前视距离，追加 `mpc_timed_goal_balance_weight:=0` 单独关闭这项代价，或用 `mpc_timed_goal_section_enable:=false` 恢复原追逐点。[局部优化约束](docs/development/planning-runtime/lfpc-mppi.md#time-layered-corridor)
 

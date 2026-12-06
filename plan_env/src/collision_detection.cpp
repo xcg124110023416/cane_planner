@@ -24,17 +24,18 @@ namespace cane_planner
     {
     }
 
-    void CollisionDetection::init(ros::NodeHandle &nh, bool occupancy_only)
+    void CollisionDetection::init(ros::NodeHandle &nh, bool occupancy_only, bool use_local_inflated_map)
     {
         ++map_generation_;
         node_ = nh;
         occupancy_only_ = occupancy_only;
+        use_local_inflated_map_ = use_local_inflated_map;
         node_.param("Collision/margin", margin_, -1.0);//当机器人与障碍物之间的距离小于 margin_ 时，认为有碰撞风险。
         node_.param("Collision/SliceHeight", slice_height_, -1.0);//它指定了要在哪个高度平面上进行碰撞检测。
         node_.param("Collision/use_static_global_map", use_static_global_map_, false);
         node_.param("Collision/use_static_global_esdf", use_static_global_esdf_, false);
-        if (occupancy_only_ && (!use_static_global_map_ || use_static_global_esdf_))
-            throw std::invalid_argument("Planner 3 without ESDF requires the projected static occupancy map");
+        if (occupancy_only_ && !use_local_inflated_map_ && (!use_static_global_map_ || use_static_global_esdf_))
+            throw std::invalid_argument("Planner 3 without ESDF requires an inflated occupancy map");
         node_.param<std::string>("Collision/static_map_pcd", static_map_pcd_, "");
         node_.param("Collision/static_map_min_height", static_map_min_height_, 0.6);
         node_.param("Collision/static_map_max_height", static_map_max_height_, 2.0);
@@ -92,7 +93,7 @@ namespace cane_planner
         {
             loadStaticGlobalMap();
         }
-        if (occupancy_only_ && !static_global_map_ready_)
+        if (occupancy_only_ && !use_local_inflated_map_ && !static_global_map_ready_)
             throw std::runtime_error("Planner 3 without ESDF could not load the static occupancy map");
     }
 
@@ -848,6 +849,7 @@ bool CollisionDetection::isTraversable(double x, double y) {
 
     CollisionDetection::MapRevision CollisionDetection::staticMapRevisionUnlocked() const
     {
+        if (use_local_inflated_map_) return {map_generation_, sdf_map_->localInflationRevision()};
         return {map_generation_, !hasStaticGlobalMap() && sdf_map_ ? sdf_map_->distanceRevision() : 0};
     }
 
@@ -871,8 +873,8 @@ bool CollisionDetection::isTraversable(double x, double y) {
             lower.cwiseAbs().maxCoeff() > 10000. || upper.cwiseAbs().maxCoeff() > 10000.) return false;
         Eigen::Vector2d base, extent;
         const bool projected = usesProjectedStaticMap();
-        if (observation && !projected) {
-            reason = "OBSERVATION_REQUIRES_PROJECTED_MAP";
+        if (observation && !projected && !use_local_inflated_map_) {
+            reason = "OBSERVATION_REQUIRES_OCCUPANCY_MAP";
             return false;
         }
         if (static_global_esdf_ready_) {
@@ -894,6 +896,10 @@ bool CollisionDetection::isTraversable(double x, double y) {
             }
         } else {
             if (!sdf_map_) { reason = "MAP_UNAVAILABLE"; return false; }
+            if (use_local_inflated_map_ && !sdf_map_->localInflationRevision()) {
+                reason = "LOCAL_INFLATED_MAP_UNAVAILABLE";
+                return false;
+            }
             Eigen::Vector3d o, e; sdf_map_->getRegion(o, e);
             base = o.head<2>(); extent = e.head<2>(); resolution = sdf_map_->getResolution();
         }
@@ -913,14 +919,21 @@ bool CollisionDetection::isTraversable(double x, double y) {
                 return false;
             }
             // Only whole cells inside the observation window carry map data.
-            last = last.cwiseMin(static_size_);
+            if (projected) last = last.cwiseMin(static_size_);
             observed_first = first.cwiseMax((((window_lo-base)/resolution).array()-1e-9).ceil().cast<int>().matrix());
             observed_last = last.cwiseMin((((window_hi-base)/resolution).array()+1e-9).floor().cast<int>().matrix());
+        }
+        if (use_local_inflated_map_) {
+            const auto observed = sdf_map_->localInflationBounds();
+            observed_first = observed_first.cwiseMax(observed.min());
+            observed_last = observed_last.cwiseMin(observed.max());
+        }
+        if (observation || use_local_inflated_map_) {
             if ((observed_last.array() <= observed_first.array()).any()) {
                 reason = "OBSERVATION_EMPTY";
                 return false;
             }
-            if (!observation->allow_unknown) {
+            if (!observation || !observation->allow_unknown) {
                 first = observed_first;
                 last = observed_last;
             }
@@ -929,7 +942,11 @@ bool CollisionDetection::isTraversable(double x, double y) {
         if ((size.array() <= 0).any() || resolution*size.maxCoeff()>100. ||
             static_cast<int64_t>(size.x())*size.y()>1000000) { reason = "GRID_BUDGET"; return false; }
         blocked.assign(static_cast<size_t>(size.x())*size.y(), observation && observation->allow_unknown ? 0 : 1);
-        if (projected) {
+        if (use_local_inflated_map_) {
+            for (int y = observed_first.y(); y < observed_last.y(); ++y)
+                for (int x = observed_first.x(); x < observed_last.x(); ++x)
+                    blocked[(y - first.y()) * size.x() + x - first.x()] = sdf_map_->isInflatedColumn(x, y);
+        } else if (projected) {
             // The crop already aligns with the source cells. Read their masks directly.
             // Keep any padding from rounding at the upper boundary blocked.
             const Eigen::Vector2i in_map = observed_last.cwiseMin(static_size_);

@@ -616,6 +616,81 @@ TEST(StaticMpcRuntime, LocalProducerMatchesDefaultHeightFilterAndModel)
     StaticMpcTestAccess::localProducer(*c);
 }
 
+TEST(StaticMpcRuntime, SimulationCorridorGridUsesMovingInflatedCloud)
+{
+    ros::NodeHandle nh("/firi_simulated_window_test");
+    nh.setParam("sdf_map/resolution", .1);
+    nh.setParam("sdf_map/map_size_x", 10.);
+    nh.setParam("sdf_map/map_size_y", 8.);
+    nh.setParam("sdf_map/map_size_z", 4.);
+    nh.setParam("sdf_map/ground_height", -1.);
+    nh.setParam("sdf_map/local_update_range_x", 2.);
+    nh.setParam("sdf_map/local_update_range_y", 2.);
+    nh.setParam("sdf_map/local_update_range_z", 3.);
+    nh.setParam("sdf_map/input_min_height", .15);
+    nh.setParam("sdf_map/obstacles_inflation", .2);
+    nh.setParam("map_ros/skip_pixel", 2);
+    auto map = std::make_shared<SDFMap>();
+    map->initMap(nh, false, true);
+    CollisionDetection collision;
+    collision.init(nh, true, true);
+    collision.setMap(map);
+
+    const Eigen::Vector2d lower(-5., -4.), upper(5., 4.);
+    CollisionDetection::ObservationWindow window{
+        Eigen::AlignedBox2d(Eigen::Vector2d(-2., -2.), Eigen::Vector2d(2., 2.)), true};
+    Eigen::Vector2d origin;
+    Eigen::Vector2i size;
+    double resolution;
+    std::vector<uint8_t> blocked;
+    std::string reason;
+    CollisionDetection::MapRevision revision;
+    const auto read = [&] {
+        return collision.getStaticCorridorGrid(lower, upper, origin, resolution, size,
+                                                blocked, reason, &revision, &window);
+    };
+    const auto occupied = [&](double x, double y) {
+        const auto index = ((Eigen::Vector2d(x, y) - origin) / resolution).array().floor().cast<int>().eval();
+        return blocked.at(index.y() * size.x() + index.x()) != 0;
+    };
+    EXPECT_FALSE(read());
+    EXPECT_EQ("LOCAL_INFLATED_MAP_UNAVAILABLE", reason);
+    pcl::PointCloud<pcl::PointXYZ> scene;
+    scene.push_back(pcl::PointXYZ(.55, .05, .85));
+    scene.push_back(pcl::PointXYZ(.55, 1.05, -.05));
+    scene.push_back(pcl::PointXYZ(2.55, .05, .85));
+    {
+        auto lock = map->lockDistanceMap();
+        ASSERT_TRUE(map->updateSimulationWindow(scene, Eigen::Vector3d::Zero(), true));
+        EXPECT_EQ(0, map->getInflateOccupancy(Eigen::Vector3d(2.55, .05, .85)));
+        EXPECT_EQ(1, map->getInflateOccupancy(Eigen::Vector3d(.75, .05, .85)));
+    }
+    ASSERT_TRUE(read()) << reason;
+    EXPECT_TRUE(occupied(.55, .05));
+    EXPECT_TRUE(occupied(.75, .05));
+    EXPECT_FALSE(occupied(.85, .05));
+    EXPECT_FALSE(occupied(.55, 1.05));
+    EXPECT_FALSE(occupied(2.55, .05)); // A* treats the region past the crop as unknown.
+    const auto initial_revision = revision;
+    const Eigen::Vector3d moved(2., 0., 0.);
+    {
+        auto lock = map->lockDistanceMap();
+        ASSERT_TRUE(map->updateSimulationWindow(scene, moved, false));
+        EXPECT_FALSE(map->updateSimulationWindow(scene, moved, false));
+    }
+    window.bounds.translate(moved.head<2>());
+    ASSERT_TRUE(read()) << reason;
+    EXPECT_NE(revision, initial_revision);
+    EXPECT_EQ(revision, collision.getStaticMapRevision());
+    EXPECT_TRUE(occupied(2.75, .05));
+
+    window.allow_unknown = false;
+    ASSERT_TRUE(read()) << reason;
+    EXPECT_TRUE(origin.isApprox(Eigen::Vector2d(0., -2.)));
+    EXPECT_EQ(size, Eigen::Vector2i(40, 40));
+    EXPECT_TRUE(occupied(2.75, .05)); // Corridor consumes the same inflated cell.
+}
+
 TEST(StaticMpcRuntime, SignedDistanceRevisionIgnoresIdenticalRecomputation)
 {
     auto c=StaticMpcTestAccess::map();

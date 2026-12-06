@@ -76,9 +76,9 @@
     <arg name="pedestrian_scenario_config" default="$(find plan_manage)/config/pedestrian_scenarios.yaml"/>
     <arg name="pedestrian_remember_last" default="true"/>
     <arg name="planner3_disable_esdf" default="$(arg astar_sando_heatmap)"/>
-    <arg name="use_static_global_map" default="$(arg planner3_disable_esdf)"/>
+    <arg name="use_static_global_map" default="false"/>
     <arg name="use_static_global_esdf" default="false"/>
-    <arg name="rviz_config" default="$(eval find('plan_manage') + ('/config/planner3_sando.rviz' if arg('planner') == 3 and arg('astar_sando_heatmap') and arg('use_static_global_map') and not arg('use_static_global_esdf') else '/config/replan.rviz'))"/>
+    <arg name="rviz_config" default="$(eval find('plan_manage') + ('/config/planner3_sando.rviz' if arg('planner') == 3 and arg('astar_sando_heatmap') and not arg('use_static_global_esdf') else '/config/replan.rviz'))"/>
     <arg name="static_map_pcd" default="$(find map_generator)/resource/office2_modify.pcd"/>
     <arg name="simulation_map_pcd" default="$(arg static_map_pcd)"/>
     <arg name="static_map_min_height" default="0.60"/>

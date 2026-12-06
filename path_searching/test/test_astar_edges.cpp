@@ -621,6 +621,24 @@ TEST(AstarGlobalReference, SandoHeatAllowsHotCellsButCannotCrossOccupiedCells) {
     EXPECT_EQ(Astar::RecoveryStatus::NO_PATH,searchCrossing(query).status);
 }
 
+TEST(AstarGlobalReference, SandoCapsBaseHeatWhileKeepingPredictedTube) {
+    auto query=crossingQuery();
+    query.sando_heatmap=true;
+    query.capture_heatmap=true;
+    query.prediction_horizon=2.8;
+    const auto result=searchCrossing(query);
+    ASSERT_EQ(Astar::RecoveryStatus::FOUND,result.status);
+    ASSERT_EQ(query.grid.blocked.size(),result.heatmap.size());
+    const auto heat_at=[&](double x,double y) {
+        const auto cell=((Eigen::Vector2d(x,y)-query.grid.origin)/query.grid.resolution)
+            .array().floor().cast<int>().eval();
+        return result.heatmap[cell.y()*query.grid.width+cell.x()];
+    };
+    EXPECT_GT(heat_at(-.65,-1.45),0.f);   // Inside the base halo and beyond the tube's lateral range.
+    EXPECT_FLOAT_EQ(0.f,heat_at(-1.05,-1.45)); // Beyond 0.8 m from the current body box.
+    EXPECT_GT(heat_at(.05,1.25),.1f);    // Near the final predicted obstacle location.
+}
+
 TEST(AstarGlobalReference, MovingObservationWindowRevealsWallBeforeReplan) {
     ConvexCorridor::Grid truth;
     truth.origin = {-5., -5.};
