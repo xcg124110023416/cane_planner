@@ -13,6 +13,8 @@ bash "$(rospack find plan_manage)/scripts/start_pedsim_navigation.sh" \
 - `independent` 的行人忽略人杖，仍受墙体、邻居和自身目标影响。默认 `interactive` 仅在人杖位于行人朝向左右各 110° 内时计算相互作用。两种模式均向规划器提供行人观测，规划器使用观测速度做匀速预测。[行人观测与规划接口](development/planning-runtime/current-frame-pedestrian-corridor.md)
 - 启动器使用单调仿真时钟。重新设置起点后的第二轮启动故障已修复。仍需持续收到有效成对观测，真实观测中断会触发输入保护。[运行与复位说明](../plan_manage/config/pedsim/USAGE.txt)
 
+pedsim 与轻量仿真默认用同一局部地图逻辑。场景点云按人杖位置裁剪，膨胀体素和 RViz 的 `local_inflated_obstacles` 同源，二维投影供 A*、走廊与执行复检读取。2026-12-06 在五人独立模式下重新设置起点，连续两个目标均到达，并成功导出记录。
+
 ## 验证与下一步
 
 加载 ROS、主工作区和 pedsim overlay 后，可运行五人导航冒烟测试。测试使用独立 ROS master。

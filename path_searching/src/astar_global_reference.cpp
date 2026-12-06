@@ -15,7 +15,7 @@ using Poly = std::vector<V>;
 bool buildSandoHeatmap(const Astar::GlobalReferenceQuery& query,
                       std::chrono::steady_clock::time_point deadline, std::vector<float>& heat) {
     const auto& grid=query.grid;
-    const double wall_radius=.5, tube_radius=.5;
+    const double wall_radius=.5, tube_radius=.5, max_base_radius=.8;
     heat.assign(grid.blocked.size(),0.f);
     auto paint=[&](const V& lo,const V& hi,double radius,double strength,std::vector<float>& target) {
         const V first=((lo-grid.origin-V::Constant(radius))/grid.resolution).array().floor()
@@ -60,7 +60,7 @@ bool buildSandoHeatmap(const Astar::GlobalReferenceQuery& query,
         for(const auto& p:query.obstacles[k]) {lo=lo.cwiseMin(p);hi=hi.cwiseMax(p);}
         std::fill(base.begin(),base.end(),0.f);
         std::fill(tube.begin(),tube.end(),0.f);
-        const double reach=.5*(hi-lo).maxCoeff()+.5*horizon;
+        const double reach=std::min(max_base_radius,.5*(hi-lo).maxCoeff()+.5*horizon);
         if(!paint(lo,hi,reach,.2,base))return false;
         for(int j=0;j<samples;++j) {
             const double t=horizon*j/(samples-1);

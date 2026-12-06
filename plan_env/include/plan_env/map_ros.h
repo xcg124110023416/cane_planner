@@ -37,7 +37,7 @@ public:
   ~MapROS();
   void setMap(SDFMap* map);
   void setDetector(const std::shared_ptr<onboardDetector::dynamicDetector>& detector);
-  void init(bool update_esdf = true);
+  void init(bool update_esdf = true, bool moving_cloud_window = false);
 
     // subscribe external dynamic obstacles (e.g., published by onboard_detector node)
     void dynamicBBoxesCallback(const visualization_msgs::MarkerArrayConstPtr& msg);
@@ -62,6 +62,7 @@ private:
   void odomCallback(const nav_msgs::OdometryConstPtr& odom);
   void odomOverrideCallback(const nav_msgs::OdometryConstPtr& odom);
   void cloudCallback(const sensor_msgs::PointCloud2ConstPtr& img);
+  void simulationSceneCallback(const sensor_msgs::PointCloud2ConstPtr& scene);
 
   // publishmap
   void publishMapAll();
@@ -126,6 +127,9 @@ private:
   // data
   // flags of map state
   bool local_updated_, esdf_need_update_, map_inflate_, local_map_ready_;
+  bool moving_cloud_window_ = false;
+  bool simulation_scene_changed_ = false;
+  sensor_msgs::PointCloud2ConstPtr simulation_scene_;
   // input
   Eigen::Vector3d camera_pos_;
   Eigen::Quaterniond camera_q_;

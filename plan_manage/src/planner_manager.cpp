@@ -306,6 +306,11 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         if ((astar_sando_heatmap_ && planner_!=3) ||
             (disable_esdf && (!astar_sando_heatmap_ || !simulation_ || gazebo_sim_)))
             throw std::invalid_argument("SANDO heat map requires planner 3; disabling ESDF requires lightweight simulation");
+        sim_local_observation_ = astar_sando_heatmap_ && simulation_ && !gazebo_sim_;
+        bool use_static_map, use_static_esdf;
+        nh.param("Collision/use_static_global_map", use_static_map, false);
+        nh.param("Collision/use_static_global_esdf", use_static_esdf, false);
+        const bool use_local_inflated_map = sim_local_observation_ && !use_static_map && !use_static_esdf;
         // init detector
         // ROS_WARN(" onboard detector start");
         // detector_.reset(new onboardDetector::dynamicDetector(nh));
@@ -313,20 +318,21 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         ROS_WARN(" sdf_map and collision start");
         sdf_map_.reset(new fast_planner::SDFMap);
         // sdf_map_->setDetector(detector_);
-        sdf_map_->initMap(nh,!disable_esdf);
+        sdf_map_->initMap(nh,!disable_esdf,use_local_inflated_map);
         collision_.reset(new CollisionDetection);
-        collision_->init(nh,disable_esdf);
+        collision_->init(nh,disable_esdf,use_local_inflated_map);
         collision_->setMap(sdf_map_);
-        sim_local_observation_ = astar_sando_heatmap_ && simulation_ && !gazebo_sim_;
         if (sim_local_observation_) {
             sim_observation_half_extent_ = sdf_map_->getLocalUpdateRange().head<2>();
-            if (!collision_->usesProjectedStaticMap() || !sim_observation_half_extent_.allFinite() ||
+            if ((!use_local_inflated_map && !collision_->usesProjectedStaticMap()) || !sim_observation_half_extent_.allFinite() ||
                 (sim_observation_half_extent_.array() <= 0.).any())
-                throw std::invalid_argument("Lightweight SANDO simulation requires projected occupancy and a positive local map range");
+                throw std::invalid_argument("Lightweight SANDO simulation requires inflated occupancy and a positive local map range");
         }
         if(astar_sando_heatmap_)
             ROS_INFO("[SANDO A*] Heat map enabled; ESDF computation %s",
-                     disable_esdf?"disabled (projected 2D occupancy)":"enabled");
+                     disable_esdf?"disabled":"enabled");
+        if (use_local_inflated_map)
+            ROS_INFO("[SANDO A*] Using the moving window of inflated simulation occupancy");
         // init kin planner
         ROS_WARN(" Astar planer start");
         astar_finder_.reset(new Astar);
@@ -2124,6 +2130,10 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
 
     void PlannerManager::odometryCallback(const nav_msgs::OdometryConstPtr &msg)
     {
+        // Overflowing pedestrian frames use the same world pose snapshot.
+        std::unique_lock<std::mutex> pose_lock(dynObsMutex_, std::defer_lock);
+        if (planner_ == 3 && (gazebo_sim_ || !simulation_)) pose_lock.lock();
+
         // Gazebo mode: read odom directly (planar_move publishes in "odom" frame, identity to "world")
         if (gazebo_sim_)
         {
@@ -2478,7 +2488,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         pedestrian_observations_.clear(); pedestrian_geometry_.clear();
         pedestrian_positions_.clear(); pedestrian_velocities_.clear(); pedestrian_full_sizes_.clear();
         pedestrian_data_reason_ = "MALFORMED_FRAME";
-        if (msg->num > ConvexCorridor::kMaxPedestrians || msg->position.size() != size_t(msg->num) ||
+        if (msg->position.size() != size_t(msg->num) ||
             msg->velocity.size() != size_t(msg->num) || msg->size.size() != size_t(msg->num)) return;
         if (msg->header.stamp.isZero() || msg->header.frame_id.empty() ||
             pedestrian_receipt_.isZero() || msg->header.stamp>pedestrian_receipt_ ||
@@ -2495,6 +2505,25 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         } catch (const tf::TransformException&) {
             pedestrian_data_reason_ = "TRANSFORM_UNAVAILABLE"; return;
         }
+
+        const size_t limit = ConvexCorridor::kMaxPedestrians;
+        const bool select_nearest = msg->num > limit;
+        Eigen::Vector2d robot_position = Eigen::Vector2d::Zero();
+        if (select_nearest) {
+            if (!have_odom_ || !odom_pos_.head<2>().allFinite()) {
+                pedestrian_data_reason_ = "ROBOT_POSITION_UNAVAILABLE";
+                return;
+            }
+            robot_position = odom_pos_.head<2>();
+        }
+
+        struct Candidate {
+            std::pair<double, size_t> rank; // Horizontal distance and source index for ties.
+            PedestrianPolygon::Observation observation;
+        };
+        const auto nearer = [](const Candidate& a, const Candidate& b) { return a.rank < b.rank; };
+        std::vector<Candidate> selected;
+        selected.reserve(std::min(msg->position.size(), limit));
         for (size_t i=0; i<size_t(msg->num); ++i) {
             const auto& p=msg->position[i]; const auto& v=msg->velocity[i]; const auto& s=msg->size[i];
             Eigen::Vector3d position(p.x,p.y,p.z), velocity(v.x,v.y,v.z), size(s.x,s.y,s.z);
@@ -2514,10 +2543,28 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             observation.full_size=extent.head<2>();
             if (!position.allFinite() || !velocity.allFinite() || !extent.allFinite() ||
                 !PedestrianPolygon::validObservation(observation)) return;
-            pedestrian_observations_.push_back(observation);
+
+            const double distance = select_nearest ?
+                std::hypot(position.x() - robot_position.x(), position.y() - robot_position.y()) : 0.;
+            const Candidate candidate{{distance, i}, observation};
+            if (selected.size() < limit) {
+                selected.push_back(candidate);
+            } else {
+                const auto farthest = std::max_element(selected.begin(), selected.end(), nearer);
+                if (nearer(candidate, *farthest)) *farthest = candidate;
+            }
+        }
+
+        if (select_nearest) std::sort(selected.begin(), selected.end(), nearer);
+        for (const auto& candidate : selected) {
+            const auto i = candidate.rank.second;
+            const auto& p = msg->position[i];
+            const auto& v = msg->velocity[i];
+            const auto& s = msg->size[i];
+            pedestrian_observations_.push_back(candidate.observation);
             pedestrian_positions_.push_back(Eigen::Vector3d(p.x,p.y,p.z));
             pedestrian_velocities_.push_back(Eigen::Vector3d(v.x,v.y,v.z));
-            pedestrian_full_sizes_.push_back(size); // source values retained with original header
+            pedestrian_full_sizes_.push_back(Eigen::Vector3d(s.x,s.y,s.z));
         }
         pedestrian_frame_valid_=true;
         pedestrianDataValid(pedestrian_receipt_);

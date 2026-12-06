@@ -48,8 +48,9 @@ namespace fast_planner
     }
   }
 
-  void MapROS::init(bool update_esdf)
+  void MapROS::init(bool update_esdf, bool moving_cloud_window)
   {
+    moving_cloud_window_ = moving_cloud_window;
     node_.param("map_ros/fx", fx_, -1.0);
     node_.param("map_ros/fy", fy_, -1.0);
     node_.param("map_ros/cx", cx_, -1.0);
@@ -113,42 +114,47 @@ namespace fast_planner
                odom_override_topic_.c_str());
     }
 
-    // sub init
-    depth_sub_.reset(new message_filters::Subscriber<sensor_msgs::Image>(node_, "/map_ros/depth", 5));
-    cloud_sub_.reset(
-        new message_filters::Subscriber<sensor_msgs::PointCloud2>(node_, "/map_ros/cloud", 5));
-    pose_sub_.reset(
-        new message_filters::Subscriber<geometry_msgs::PoseStamped>(node_, "/map_ros/pose", 5));
-    odom_sub_.reset(
-        new message_filters::Subscriber<nav_msgs::Odometry>(node_, "/map_ros/odom", 5));
+    // The lightweight simulator publishes a static scene and a moving LFPC pose.
+    if (moving_cloud_window_) {
+      indep_cloud_sub_ = node_.subscribe("/map_ros/cloud", 1, &MapROS::simulationSceneCallback, this);
+    } else {
+      // sub init
+      depth_sub_.reset(new message_filters::Subscriber<sensor_msgs::Image>(node_, "/map_ros/depth", 5));
+      cloud_sub_.reset(
+          new message_filters::Subscriber<sensor_msgs::PointCloud2>(node_, "/map_ros/cloud", 5));
+      pose_sub_.reset(
+          new message_filters::Subscriber<geometry_msgs::PoseStamped>(node_, "/map_ros/pose", 5));
+      odom_sub_.reset(
+          new message_filters::Subscriber<nav_msgs::Odometry>(node_, "/map_ros/odom", 5));
 
 
-    if(map_ ->is_simulation_)
-    {
-      // register callback function
-      //depth+pose
-      sync_image_pose_.reset(new message_filters::Synchronizer<MapROS::SyncPolicyImagePose>(
-          MapROS::SyncPolicyImagePose(5), *depth_sub_, *pose_sub_));
-      sync_image_pose_->registerCallback(boost::bind(&MapROS::depthPoseCallback, this, _1, _2));
-      // depth+odom
-      sync_image_odom_.reset(new message_filters::Synchronizer<MapROS::SyncPolicyImageOdom>(
-          MapROS::SyncPolicyImageOdom(5), *depth_sub_, *odom_sub_));
-      sync_image_odom_->registerCallback(boost::bind(&MapROS::depthOdomCallback, this, _1, _2));
-      // // cloud+pose
-      sync_cloud_pose_.reset(new message_filters::Synchronizer<MapROS::SyncPolicyCloudPose>(
-          MapROS::SyncPolicyCloudPose(5), *cloud_sub_, *pose_sub_));
-      sync_cloud_pose_->registerCallback(boost::bind(&MapROS::cloudPoseCallback, this, _1, _2));
-    }
-    else{
-      // use odometry and point cloud
-      // indep_cloud_sub_ =
-      //     node_.subscribe<sensor_msgs::PointCloud2>("/map_ros/cloud", 10, &MapROS::cloudCallback, this);
-      // indep_odom_sub_ =
-      //     node_.subscribe<nav_msgs::Odometry>("/map_ros/odom", 10, &MapROS::odomCallback, this);
+      if(map_ ->is_simulation_)
+      {
+        // register callback function
+        //depth+pose
+        sync_image_pose_.reset(new message_filters::Synchronizer<MapROS::SyncPolicyImagePose>(
+            MapROS::SyncPolicyImagePose(5), *depth_sub_, *pose_sub_));
+        sync_image_pose_->registerCallback(boost::bind(&MapROS::depthPoseCallback, this, _1, _2));
+        // depth+odom
+        sync_image_odom_.reset(new message_filters::Synchronizer<MapROS::SyncPolicyImageOdom>(
+            MapROS::SyncPolicyImageOdom(5), *depth_sub_, *odom_sub_));
+        sync_image_odom_->registerCallback(boost::bind(&MapROS::depthOdomCallback, this, _1, _2));
+        // // cloud+pose
+        sync_cloud_pose_.reset(new message_filters::Synchronizer<MapROS::SyncPolicyCloudPose>(
+            MapROS::SyncPolicyCloudPose(5), *cloud_sub_, *pose_sub_));
+        sync_cloud_pose_->registerCallback(boost::bind(&MapROS::cloudPoseCallback, this, _1, _2));
+      }
+      else{
+        // use odometry and point cloud
+        // indep_cloud_sub_ =
+        //     node_.subscribe<sensor_msgs::PointCloud2>("/map_ros/cloud", 10, &MapROS::cloudCallback, this);
+        // indep_odom_sub_ =
+        //     node_.subscribe<nav_msgs::Odometry>("/map_ros/odom", 10, &MapROS::odomCallback, this);
 
-      sync_cloud_odom_.reset(new message_filters::Synchronizer<MapROS::SyncPolicyCloudOdom>(
-          MapROS::SyncPolicyCloudOdom(5), *cloud_sub_, *odom_sub_));
-      sync_cloud_odom_->registerCallback(boost::bind(&MapROS::cloudOdomCallback, this, _1, _2));
+        sync_cloud_odom_.reset(new message_filters::Synchronizer<MapROS::SyncPolicyCloudOdom>(
+            MapROS::SyncPolicyCloudOdom(5), *cloud_sub_, *odom_sub_));
+        sync_cloud_odom_->registerCallback(boost::bind(&MapROS::cloudOdomCallback, this, _1, _2));
+      }
     }
 
 
@@ -165,6 +171,8 @@ namespace fast_planner
 
   void MapROS::visCallback(const ros::WallTimerEvent &e)
   {
+    if (moving_cloud_window_ && map_local_pub_.getNumSubscribers() == 0 &&
+        map_local_inflate_pub_.getNumSubscribers() == 0) return;
     std::lock_guard<std::mutex> lock(map_mutex_);
     publishMapLocal();
     // if (show_all_map_)
@@ -187,6 +195,15 @@ namespace fast_planner
 
   void MapROS::localUpdateCallback(const ros::WallTimerEvent & /*event*/){
     std::lock_guard<std::mutex> lock(map_mutex_);
+    if (moving_cloud_window_) {
+      if (has_odom_override_ && simulation_scene_ &&
+          map_->updateSimulationWindow(point_cloud_, odom_override_pos_, simulation_scene_changed_)) {
+        simulation_scene_changed_ = false;
+        local_map_ready_ = true;
+        esdf_need_update_ = true;
+      }
+      return;
+    }
     if( !local_updated_){
       return;
     }
@@ -514,6 +531,19 @@ namespace fast_planner
                                           odom->pose.pose.orientation.z);
     odom_override_stamp_ = odom->header.stamp.isZero() ? ros::Time::now() : odom->header.stamp;
     has_odom_override_ = true;
+  }
+
+  void MapROS::simulationSceneCallback(const sensor_msgs::PointCloud2ConstPtr& scene) {
+    if (scene->header.frame_id != frame_id_ || scene->width == 0 || scene->height == 0) return;
+    std::lock_guard<std::mutex> lock(map_mutex_);
+    if (simulation_scene_ && simulation_scene_->data == scene->data) return;
+    pcl::fromROSMsg(*scene, point_cloud_);
+    if (point_cloud_.empty()) {
+      simulation_scene_.reset();
+      return;
+    }
+    simulation_scene_ = scene;
+    simulation_scene_changed_ = true;
   }
 
 

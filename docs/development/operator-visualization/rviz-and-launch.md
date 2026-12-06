@@ -3,7 +3,7 @@
 ## RViz configuration
 
 Keep operator display configuration under the owning package's `config/` directory.
-Lightweight Planner 3 with SANDO and projected occupancy uses
+Lightweight Planner 3 with SANDO and local inflated occupancy uses
 `plan_manage/config/planner3_sando.rviz`. The pedsim blank arena uses
 `pedsim.rviz` for its scene editor. The office pedsim entry and the standard
 RViz launcher default use `replan.rviz`.
