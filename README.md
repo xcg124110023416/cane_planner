@@ -112,6 +112,8 @@ roslaunch plan_manage sim_kin_replan.launch planner:=3 use_pedestrians:=true \
 
 首次和周期 A* 都用热力图给参考路径打分。墙壁和行人当前身体框不可穿越，行人未来位置和墙边的热度提高经过代价。行人预测仍取 MPPI 的时长，A* 路线作为现有五层走廊的参考。默认仿真从场景 PCD 模拟局部点云，A* 和走廊共用膨胀体素投影出的二维占用格。局部三维 ESDF 更新与静态距离场默认关闭。用 `planner3_disable_esdf:=false` 可在同一局部膨胀地图上保留 ESDF 更新做对照。[热力图实现说明](docs/PLANNER3_SANDO_MIGRATION_REVIEW.md#热力图-a-前端)
 
+轻量仿真和 pedsim 默认将行人热度乘以 `4.0`。对照原倍率时，轻量仿真追加 `astar_sando_pedestrian_heat_weight:=1.0`，pedsim 追加 `--astar-pedestrian-heat-weight 1.0`。该参数只缩放行人热度，墙体热度和当前身体框的硬占用独立计算。
+
 使用二维静态占用地图时，RViz 默认显示静态障碍、全局路径、选中局部轨迹、当前人杖轮廓和行人。**MPC_CorridorPreview** 显示五层彩色走廊和橙色行人扫掠区域，**MPC_TimedPlan** 显示沿选中轨迹预测的人杖凸包及同一时刻的行人凸包，**MPC_SelectedFootsteps** 显示这条轨迹的左右落脚点。
 
 轻量 SANDO 和 pedsim 默认以人杖为中心，在 X、Y 方向各取前后 5.5 米，形成 11 × 11 米的局部窗口。窗口内的点云先按高度过滤，再写入体素并膨胀。**local_inflated_obstacles** 显示同一批膨胀体素，A*、时空走廊和执行复检使用其二维投影。A* 保持原终点，窗口外暂按空闲处理，走廊只生成到窗口边界。**Astar_SandoHeatmap** 显示窗口内的热度。场景全景可用于 RViz 选点，仿真窗口暂不模拟遮挡。

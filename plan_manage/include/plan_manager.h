@@ -167,6 +167,7 @@ namespace cane_planner
         double global_replan_period_ = .2;
         double astar_pedestrian_weight_ = 4.;
         bool astar_sando_heatmap_ = false;
+        double astar_sando_pedestrian_heat_weight_ = 1.;
         bool sim_local_observation_ = false;
         Eigen::Vector2d sim_observation_half_extent_ = Eigen::Vector2d::Zero();
         ros::Publisher sando_heatmap_pub_;

@@ -50,7 +50,9 @@ bool buildSandoHeatmap(const Astar::GlobalReferenceQuery& query,
             if(!paint(center,center,wall_radius,1.,heat))return false;
         }
     }
-    if(query.obstacles.empty())return true;
+    const float pedestrian_weight=std::min(query.sando_pedestrian_heat_weight,
+        .5*std::numeric_limits<float>::max());
+    if(query.obstacles.empty() || pedestrian_weight==0.f)return true;
     const double horizon=query.prediction_horizon;
     const int samples=std::max(5,int(std::min(9.,std::ceil(horizon/.5)))+1);
     const double decay_time=std::max(.001,.5*horizon);
@@ -67,7 +69,8 @@ bool buildSandoHeatmap(const Astar::GlobalReferenceQuery& query,
             const V shift=query.obstacle_velocities[k]*t;
             if(!paint(lo+shift,hi+shift,tube_radius,std::exp(-t/decay_time),tube))return false;
         }
-        for(size_t i=0;i<heat.size();++i)heat[i]=std::max(heat[i],std::min(2.f,base[i]+tube[i]));
+        for(size_t i=0;i<heat.size();++i)
+            heat[i]=std::max(heat[i],pedestrian_weight*std::min(2.f,base[i]+tube[i]));
     }
     return true;
 }
@@ -229,6 +232,7 @@ Astar::RecoveryResult Astar::evaluateGlobalReference(const GlobalReferenceQuery&
        q.obstacles.size()>ConvexCorridor::kMaxPedestrians ||
        std::any_of(q.obstacles.begin(),q.obstacles.end(),[](const Poly& p){return !validRecoveryPolygon(p);}) ||
        !std::isfinite(q.pedestrian_weight) || q.pedestrian_weight<0. ||
+       (q.sando_heatmap && (!std::isfinite(q.sando_pedestrian_heat_weight) || q.sando_pedestrian_heat_weight<0.)) ||
        ((has_forecast || has_heat_forecast) && (q.obstacle_velocities.size()!=q.obstacles.size() ||
         (has_forecast && (!std::isfinite(q.reference_speed) || q.reference_speed<=0.)) ||
         !std::isfinite(q.prediction_horizon) || q.prediction_horizon<=0. ||

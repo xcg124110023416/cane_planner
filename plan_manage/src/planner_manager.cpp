@@ -97,7 +97,7 @@ visualization_msgs::MarkerPtr makeSandoHeatmapMarker(const Astar::GlobalReferenc
         point.y=grid.origin.y()+(y+.5)*grid.resolution;
         point.z=.06;
         marker->points.push_back(point);
-        // Fixed scale across frames: reachable heat (.2) plus tube heat (1.0).
+        // Keep the color scale comparable across weight settings and frames.
         const float t=std::min(1.f,heat[i]/1.2f);
         std_msgs::ColorRGBA color;
         color.r=std::min(1.f,2.f*t);
@@ -391,9 +391,14 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             nh.param("convex_corridor/planning_length",corridor_planning_length_,8.);
             nh.param("manager/global_replan_period",global_replan_period_,.2);
             nh.param("astar/w_pedestrian_prediction",astar_pedestrian_weight_,4.);
+            nh.param("astar/sando_pedestrian_heat_weight",astar_sando_pedestrian_heat_weight_,1.);
             if(!std::isfinite(astar_pedestrian_weight_) || astar_pedestrian_weight_<0.) {
                 ROS_WARN("[Astar] Invalid pedestrian prediction weight, using 0.");
                 astar_pedestrian_weight_=0.;
+            }
+            if(!std::isfinite(astar_sando_pedestrian_heat_weight_) || astar_sando_pedestrian_heat_weight_<0.) {
+                ROS_WARN("[Astar] Invalid SANDO pedestrian heat weight, using 1.");
+                astar_sando_pedestrian_heat_weight_=1.;
             }
             nh.param("convex_corridor/preview_length",corridor_preview_length_,20.);
             nh.param("convex_corridor/preview_enabled",corridor_preview_enabled_,true);
@@ -1638,6 +1643,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                                                                const ros::Time& epoch)
     {
         query.sando_heatmap=astar_sando_heatmap_;
+        query.sando_pedestrian_heat_weight=astar_sando_pedestrian_heat_weight_;
         query.capture_heatmap=sando_heatmap_pub_ && sando_heatmap_pub_.getNumSubscribers()>0;
         if(!query.sando_heatmap)query.obstacles=currentPedestrianPolygonsLocked(epoch);
         if(!lfpc_model_ || !mpc_controller_)return;

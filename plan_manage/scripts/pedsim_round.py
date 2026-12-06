@@ -190,6 +190,7 @@ def main():
     parser.add_argument('--timed-rollout-reject', action='store_true', help='Reject predicted pedestrian collisions across the full MPPI horizon')
     parser.add_argument('--timed-corridor', action='store_true', help='Explicitly enable the default Planner 3 time-layered corridor')
     parser.add_argument('--timed-corridor-preview', action='store_true', help='Display a preview of the time-layered walking corridor')
+    parser.add_argument('--astar-pedestrian-heat-weight', type=float, help='Scale the SANDO pedestrian heat cost')
     parser.add_argument('--margin-cost', action='store_true', help='Enable Planner 3 safety-margin scoring')
     parser.add_argument('--corridor-comfort', type=float, help='Corridor comfort margin in meters')
     parser.add_argument('--corridor-margin-weight', type=float)
@@ -208,6 +209,9 @@ def main():
         parser.error('reaction-delay must be finite and nonnegative')
     if args.mpc_seed is not None and not 0 <= args.mpc_seed <= 2147483647:
         parser.error('mpc-seed must be a nonnegative ROS integer')
+    if args.astar_pedestrian_heat_weight is not None and (
+            not math.isfinite(args.astar_pedestrian_heat_weight) or args.astar_pedestrian_heat_weight < 0):
+        parser.error('astar-pedestrian-heat-weight must be finite and nonnegative')
     margin_config = dict(d_corridor_comfort=args.corridor_comfort,
                          w_corridor_margin=args.corridor_margin_weight)
     for key, value in margin_config.items():
@@ -220,6 +224,7 @@ def main():
         if value is not None and (not math.isfinite(value) or value <= 0):
             parser.error(key+' must be finite and positive')
     planner_overrides = dict(
+        astar_sando_pedestrian_heat_weight=args.astar_pedestrian_heat_weight,
         human_response_enable=args.human_response or None,
         human_reaction_delay=args.reaction_delay,
         mpc_random_seed=args.mpc_seed,

@@ -21,6 +21,7 @@
     <arg name="planner" default="2"/>  <!-- A*:1, kinodynamic:2, LFPC-MPPI:3, kinematic MPPI:4 -->
     <arg name="mpc_timed_rollout_reject" default="false"/>
     <arg name="astar_sando_heatmap" default="$(eval arg('planner') == 3)"/>
+    <arg name="astar_sando_pedestrian_heat_weight" default="4.0"/>
     <arg name="mpc_timed_corridor_enable" default="$(arg astar_sando_heatmap)"/>
     <arg name="mpc_timed_goal_section_enable" default="$(arg astar_sando_heatmap)"/>
     <arg name="mpc_timed_goal_balance_weight" default="1.0"/>
@@ -183,6 +184,7 @@
         <arg name="use_static_global_map" value="$(arg use_static_global_map)"/>
         <arg name="use_static_global_esdf" value="$(arg use_static_global_esdf)"/>
         <arg name="astar_sando_heatmap" value="$(arg astar_sando_heatmap)"/>
+        <arg name="astar_sando_pedestrian_heat_weight" value="$(arg astar_sando_pedestrian_heat_weight)"/>
         <arg name="planner3_disable_esdf" value="$(arg planner3_disable_esdf)"/>
         <arg name="static_map_pcd" value="$(eval arg('simulation_map_pcd') if arg('planner3_disable_esdf') else arg('static_map_pcd'))"/>
         <arg name="static_map_min_height" value="$(arg static_map_min_height)"/>

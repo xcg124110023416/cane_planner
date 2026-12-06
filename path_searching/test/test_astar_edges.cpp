@@ -639,6 +639,31 @@ TEST(AstarGlobalReference, SandoCapsBaseHeatWhileKeepingPredictedTube) {
     EXPECT_GT(heat_at(.05,1.25),.1f);    // Near the final predicted obstacle location.
 }
 
+TEST(AstarGlobalReference, SandoPedestrianHeatWeightScalesOnlyPedestrianCells) {
+    auto query=crossingQuery();
+    query.sando_heatmap=true;
+    query.capture_heatmap=true;
+    query.grid.blocked[50*query.grid.width+50]=1;
+    const int wall_cell=50*query.grid.width+51;
+    const int pedestrian_cell=42*query.grid.width+30;
+    const auto baseline=searchCrossing(query);
+    ASSERT_EQ(Astar::RecoveryStatus::FOUND,baseline.status);
+    ASSERT_GT(baseline.heatmap[wall_cell],0.f);
+    ASSERT_GT(baseline.heatmap[pedestrian_cell],0.f);
+
+    query.sando_pedestrian_heat_weight=2.;
+    const auto doubled=searchCrossing(query);
+    ASSERT_EQ(Astar::RecoveryStatus::FOUND,doubled.status);
+    EXPECT_FLOAT_EQ(baseline.heatmap[wall_cell],doubled.heatmap[wall_cell]);
+    EXPECT_FLOAT_EQ(2.f*baseline.heatmap[pedestrian_cell],doubled.heatmap[pedestrian_cell]);
+
+    query.sando_pedestrian_heat_weight=0.;
+    const auto disabled=searchCrossing(query);
+    ASSERT_EQ(Astar::RecoveryStatus::FOUND,disabled.status);
+    EXPECT_FLOAT_EQ(baseline.heatmap[wall_cell],disabled.heatmap[wall_cell]);
+    EXPECT_FLOAT_EQ(0.f,disabled.heatmap[pedestrian_cell]);
+}
+
 TEST(AstarGlobalReference, MovingObservationWindowRevealsWallBeforeReplan) {
     ConvexCorridor::Grid truth;
     truth.origin = {-5., -5.};

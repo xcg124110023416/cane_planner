@@ -55,6 +55,7 @@
     <arg name="map_odom_override_topic" default=""/>
     <arg name="use_static_global_map" default="false"/>
     <arg name="astar_sando_heatmap" default="false"/>
+    <arg name="astar_sando_pedestrian_heat_weight" default="1.0"/>
     <arg name="planner3_disable_esdf" default="false"/>
     <arg name="use_static_global_esdf" default="false"/>
     <arg name="static_map_pcd" default=""/>
@@ -252,6 +253,7 @@
         <param if="$(eval arg('planner') == 3)" name="astar/w_pedestrian_prediction" value="$(arg astar_pedestrian_weight)" type="double"/>
         <param name="astar/use_static_global_map" value="$(arg use_static_global_map)" type="bool"/>
         <param name="astar/sando_heatmap" value="$(arg astar_sando_heatmap)" type="bool"/>
+        <param if="$(arg astar_sando_heatmap)" name="astar/sando_pedestrian_heat_weight" value="$(arg astar_sando_pedestrian_heat_weight)" type="double"/>
         <param name="planner_node/disable_esdf" value="$(arg planner3_disable_esdf)" type="bool"/>
         <!-- collision set -->
         <param name="Collision/margin" value="0.0" type="double"/>
