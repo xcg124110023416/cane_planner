@@ -141,7 +141,10 @@ public:
     void clearTimedPedestrians();
     // Recheck the root and admitted step at the actual execution epoch.
     // Full-horizon rejection also rechecks the forecast suffix in legacy mode.
-    bool revalidateTimedPath(double observation_age);
+    // In reporting mode, overlap preserves the plan and updates the witness.
+    bool revalidateTimedPath(double observation_age, bool reject_overlap = true);
+    // Predicted wait capped by the corridor horizon, or zero to keep normal admission.
+    double timedCorridorYieldDuration(double execution_delay) const;
     const TimedPedestrianCollision& timedCollision() const { return timed_collision_; }
     double timedObservationAge() const { return timed_observation_age_; }
     const std::vector<double>& getBestTimes() const { return best_times_; }
@@ -240,7 +243,8 @@ private:
     void prepareCorridorBoundary();
     HumanCaneFootprint::Polygon relativeFootprint(double yaw) const;
     HumanCaneFootprint::Polygon footprint_local_;
-    bool timedFree(const Eigen::Vector2d& com, double future_time, double age,double yaw = 0.);
+    bool timedFree(const Eigen::Vector2d& com, double future_time, double age,double yaw = 0.,
+                   bool count_rejection = true);
     TimedPedestrianCollision timed_collision_;
     bool timed_input_valid_ = true;
     double timed_observation_age_ = 0.;

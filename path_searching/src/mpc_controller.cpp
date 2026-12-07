@@ -339,38 +339,104 @@ void MpcController::clearTimedPedestrians()
     collision_witness_ = CollisionWitness();
 }
 
-bool MpcController::timedFree(const Eigen::Vector2d& com, double time, double age,double yaw)
+bool MpcController::timedFree(const Eigen::Vector2d& com, double time, double age,double yaw,
+                              bool count_rejection)
 {
     if (timed_collision_.empty() && timed_input_valid_) return true;
     ++last_debug_metrics_.timed_collision_checks;
     if (timed_input_valid_ && timed_collision_.intersects(com, age+time,cfg_.footprint.enabled?yaw:0.) == false) return true;
-    ++last_debug_metrics_.dynamic_reject_count;
+    if(count_rejection)++last_debug_metrics_.dynamic_reject_count;
     // Keep one bounded witness, not every rejected rollout sample.
     if (!collision_witness_.valid) collision_witness_ = {true, com, time, age,yaw};
     return false;
 }
 
-bool MpcController::revalidateTimedPath(double age)
+bool MpcController::revalidateTimedPath(double age, bool reject_overlap)
 {
     if (!last_plan_valid_) return false;
     if (timed_collision_.empty() && timed_input_valid_) return true;
     last_debug_metrics_.timed_execution_checked = true;
-    bool safe = timed_input_valid_ && std::isfinite(age) && age >= 0. &&
-                best_path_.size() == best_times_.size() && best_path_.size()==best_yaws_.size();
-    // A latency-induced failure must replace a search witness for visualization.
-    collision_witness_ = CollisionWitness();
-    if (safe) safe = timedFree(timed_root_, 0., age,timed_root_yaw_);
     const size_t checked_samples = cfg_.timed_rollout_reject ? best_path_.size() : first_step_samples_;
-    safe = safe && checked_samples > 0 && checked_samples <= best_path_.size();
+    const bool valid = timed_input_valid_ && std::isfinite(age) && age >= 0. &&
+                       best_path_.size() == best_times_.size() && best_path_.size()==best_yaws_.size() &&
+                       checked_samples > 0 && checked_samples <= best_path_.size();
+    // The execution-epoch witness takes precedence over an older search witness.
+    collision_witness_ = CollisionWitness();
+    bool safe = valid && timedFree(timed_root_,0.,age,timed_root_yaw_,reject_overlap);
     for (size_t i=0; safe && i<checked_samples; ++i)
-        safe = timedFree(best_path_[i].head<2>(), best_times_[i], age,best_yaws_[i]);
+        safe = timedFree(best_path_[i].head<2>(), best_times_[i], age,best_yaws_[i],reject_overlap);
     last_debug_metrics_.timed_execution_safe = safe;
-    if (safe) timed_observation_age_ = age;
+    const bool admitted = valid && (safe || !reject_overlap);
+    if (admitted) timed_observation_age_ = age;
     else {
         last_plan_valid_ = last_debug_metrics_.plan_valid = false;
         best_path_.clear(); best_times_.clear(); best_yaws_.clear(); best_controls_.clear(); best_footsteps_.clear();
     }
-    return safe;
+    return admitted;
+}
+
+double MpcController::timedCorridorYieldDuration(double delay) const
+{
+    if (!last_plan_valid_ || !timed_corridor_active_ || !cfg_.footprint.enabled ||
+        corridor_windows_.size()<2 || first_step_samples_==0 || !std::isfinite(delay) || delay<0.) return 0.;
+    constexpr double epsilon=1e-9;
+    const auto& windows=corridor_windows_;
+    const auto fits=[](const CorridorWindow& window, const Eigen::Vector2d& position,
+                       const HumanCaneFootprint::Polygon& footprint) {
+        return ConvexCorridor::containsFootprintInUnion(window.regions,window.boundary,position,footprint);
+    };
+
+    // Find where the selected trajectory first loses time-layer containment.
+    size_t blocked_sample=0,blocked_window=0;
+    for (;blocked_sample<best_times_.size();++blocked_sample) {
+        const double time=delay+best_times_[blocked_sample];
+        if(time>windows.back().end+epsilon)return 0.;
+        const auto shape=relativeFootprint(best_yaws_[blocked_sample]);
+        const auto position=best_path_[blocked_sample].head<2>();
+        for (blocked_window=0;blocked_window<windows.size();++blocked_window) {
+            const auto& window=windows[blocked_window];
+            if(time>=window.start-epsilon && time<=window.end+epsilon && !fits(window,position,shape))break;
+        }
+        if(blocked_window<windows.size())break;
+    }
+    if(blocked_sample==best_times_.size())return 0.;
+
+    const auto blocked_position=best_path_[blocked_sample].head<2>();
+    const auto blocked_shape=relativeFootprint(best_yaws_[blocked_sample]);
+    // A position missing from every layer can be outside the spatial coverage.
+    // Waiting is for a time-dependent constriction, which has evidence of access in another layer.
+    if(std::none_of(windows.begin(),windows.end(),[&](const CorridorWindow& window) {
+        return fits(window,blocked_position,blocked_shape);
+    })) return 0.;
+    size_t clear_window=blocked_window+1;
+    while(clear_window<windows.size() && !fits(windows[clear_window],blocked_position,blocked_shape))++clear_window;
+
+    const auto can_hold=[&](const Eigen::Vector2d& position,double yaw,double time,double reserve) {
+        const auto shape=relativeFootprint(yaw);
+        for(size_t i=0;i<clear_window;++i) {
+            const auto& window=windows[i];
+            if(window.end+epsilon<time)continue;
+            if(!fits(window,position,shape) || (reserve>0. &&
+               ConvexCorridor::footprintClearance(window.boundary,position,shape,reserve)<reserve-epsilon))return false;
+        }
+        return true;
+    };
+    if(!can_hold(timed_root_,timed_root_yaw_,delay,0.))return 0.;
+
+    // Keep the next step if its certified prefix reaches a later place to wait.
+    const double step_time=best_times_[first_step_samples_-1];
+    // The next admission can only happen after one support phase. Leave room
+    // for the pedestrian boundary to move while walking to a waiting pose.
+    double reserve=0.;
+    for(const auto& obstacle:timed_collision_.obstacles())
+        reserve=std::max(reserve,step_time*obstacle.velocity.norm());
+    double step_end=step_time;
+    for(size_t i=0;i<blocked_sample;++i) {
+        if(std::abs(best_times_[i]-step_end)>epsilon)continue;
+        if(can_hold(best_path_[i].head<2>(),best_yaws_[i],delay+step_end,reserve))return 0.;
+        step_end+=step_time;
+    }
+    return windows[clear_window-1].end-delay;
 }
 
 HumanCaneFootprint::Polygon MpcController::robotFootprintAt(const Eigen::Vector2d& p,double yaw) const {

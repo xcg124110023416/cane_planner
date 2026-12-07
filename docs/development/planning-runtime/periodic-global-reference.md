@@ -85,8 +85,9 @@ observation transaction, rebuilding geometry and resetting/seeding MPPI from the
 actual LFPC state. Do not schedule another search or reuse old corridor/controls.
 Report RETAINED_AFTER_REBUILD_FAILED or RETAINED_AFTER_MPPI_REJECTED on successful
 fallback; rejected candidates never replace the authoritative route. Invalid or
-expired observations still withhold execution. Keep STOP heartbeat, current-root
-containment, timed pedestrian envelopes, COM/foot certified-corridor-union checks and selected-map revision validation and exact goal.
+expired observations still withhold execution. Keep the zero-twist hold heartbeat,
+current-root containment, COM/foot certified-corridor-union checks, selected-map
+revision validation and exact goal. Log time-matched pedestrian overlap.
 
 With the default time-layered corridor, FIRI separates each layer
 from static cells and the pedestrian envelopes swept during that interval.
@@ -95,11 +96,11 @@ Nonempty frames report CURRENT_FRAME; empty/disabled frames remain STATIC_BASE.
 In spatial mode, new global candidates require complete active-length FIRI.
 For the retained reference, adaptive FIRI may return a connected independently certified prefix
 when a farther geometric obstruction prevents full coverage. The full MPPI
-prediction and execution checks must fit that fresh prefix; otherwise STOP.
+prediction and execution checks must fit that fresh prefix to produce an executable step.
 Never substitute a static-only corridor or accept invalid/numerical/expired work
 as a prefix. A geometric output-certificate failure after one or more certified
 regions may retain only that prior prefix after re-certification; a first-region
-or failed re-certification still stops. `complete`, `covered_length`, `suffix_reason` diagnostics distinguish
+or failed re-certification withholds the step. `complete`, `covered_length`, `suffix_reason` diagnostics distinguish
 this from full coverage; the truncation marker is orange. Preview still requires
 complete coverage and has no STOP authority. Preview defaults to .2s (.1..5s),
 with fixed next deadlines initialized from the global search phase, not the

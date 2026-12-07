@@ -598,8 +598,9 @@ std::string ConvexCorridor::diagnosticsText(const Result& r) {
     if(d.constraint_violation_valid)ss << d.max_constraint_violation; else ss << "NA";
     return ss.str();
 }
-ConvexCorridor::Result ConvexCorridor::buildStatic(const Poly&path,const Grid&grid,const std::vector<Poly>& dynamic) const {
-    return build(path,grid,dynamic,false);
+ConvexCorridor::Result ConvexCorridor::buildStatic(const Poly&path,const Grid&grid,const std::vector<Poly>& dynamic,
+                                                 const V* support_foot) const {
+    return build(path,grid,dynamic,false,support_foot);
 }
 ConvexCorridor::Result ConvexCorridor::buildPrefix(const Poly&path,const Grid&grid,const std::vector<Poly>& dynamic) const {
     return build(path,grid,dynamic,true);
@@ -781,7 +782,8 @@ ConvexCorridor::TimeLayers ConvexCorridor::buildTimeLayers(const Poly& path, con
     return out;
 }
 
-ConvexCorridor::Result ConvexCorridor::build(const Poly&path,const Grid&grid,const std::vector<Poly>& dynamic,bool allow_prefix) const {
+ConvexCorridor::Result ConvexCorridor::build(const Poly&path,const Grid&grid,const std::vector<Poly>& dynamic,bool allow_prefix,
+                                           const V* support_foot) const {
     Result out;out.has_dynamic_input=!dynamic.empty();out.diagnostics.stage=FailureStage::INPUT;const auto began=Clock::now();const auto&c=cfg_;
     std::vector<double> arc;Clock::time_point end;
     try {
@@ -801,6 +803,12 @@ ConvexCorridor::Result ConvexCorridor::build(const Poly&path,const Grid&grid,con
         arc.push_back(0.);
         for(size_t i=0;i<path.size();++i){require(path[i].allFinite(),FailureReason::INVALID_INPUT);require(path[i].cwiseAbs().maxCoeff()<=1e4,FailureReason::UNSUPPORTED_SCALE);
             if(i){double d=(path[i]-path[i-1]).norm();require(d>=1e-9,FailureReason::DEGENERATE_PATH);arc.push_back(arc.back()+d);}}
+        Poly root;
+        if(c.footprint.enabled)root=HumanCaneFootprint::world(c.footprint,path.front(),c.root_yaw);
+        if(support_foot) {
+            require(support_foot->allFinite(),FailureReason::INVALID_INPUT);
+            root.push_back(*support_foot);
+        }
         end=began+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(c.max_seconds));
         require(dynamic.size()<=kMaxPedestrians,FailureReason::DYNAMIC_DATA_INVALID);
         for(const auto& polygon:dynamic) {
@@ -824,11 +832,10 @@ ConvexCorridor::Result ConvexCorridor::build(const Poly&path,const Grid&grid,con
         for(size_t edge=0;edge+1<path.size() && !dynamic.empty() && !(allow_prefix && c.adaptive_sampling);++edge) {
             out.failure_segment_index=edge;out.failure_s=arc[edge];
             out.failure_position=path[edge];out.failure_position_valid=true;
+            Poly protected_points;
+            if(edge==0)for(const auto& p:root)protected_points.push_back(p-path.front());
             for(const auto& world:dynamic) {
                 Poly local;for(const auto& p:world)local.push_back(p-path[edge]);
-                Poly protected_points;
-                if(edge==0 && c.footprint.enabled)
-                    protected_points=HumanCaneFootprint::relative(c.footprint,c.root_yaw);
                 try {separate(local,V::Zero(),path[edge+1]-path[edge],V::Zero(),M::Identity(),c,end,out.diagnostics,protected_points);}
                 catch(const Failure& f) {
                     if(f.reason==FailureReason::REFERENCE_OCCUPIED)throw Failure{FailureReason::DYNAMIC_REFERENCE_BLOCKED};
@@ -875,8 +882,8 @@ ConvexCorridor::Result ConvexCorridor::build(const Poly&path,const Grid&grid,con
                         for(double s:{std::max(position,arc[e]),std::min(seed_finish,arc[e+1])})
                             protected_world.push_back(path[e]+d*((s-arc[e])/length));
                     }
-                    if(out.segments.empty() && c.footprint.enabled)
-                        for(const auto& p:HumanCaneFootprint::world(c.footprint,path.front(),c.root_yaw))protected_world.push_back(p);
+                    if(out.segments.empty())
+                        protected_world.insert(protected_world.end(),root.begin(),root.end());
                     if(protected_world.size()>2)protected_world=PedestrianPolygon::convexHull(std::move(protected_world));
                     try {region=inflate(grid,point,point,c,end,out.diagnostics,dynamic,protected_world);break;}
                     catch(const Failure& f) {
@@ -925,9 +932,7 @@ ConvexCorridor::Result ConvexCorridor::build(const Poly&path,const Grid&grid,con
                 out.failure_segment_index=out.segments.size();
                 out.failure_s=arc[edge]+length*j/pieces;
                 out.failure_position=a;out.failure_position_valid=true;
-                Poly root;
-                if(edge==0 && j==0 && c.footprint.enabled)root=HumanCaneFootprint::world(c.footprint,path.front(),c.root_yaw);
-                Segment r=inflate(grid,a,b,c,end,out.diagnostics,dynamic,root);
+                Segment r=inflate(grid,a,b,c,end,out.diagnostics,dynamic,edge==0 && j==0 ? root : Poly{});
                 r.s0=out.failure_s;r.s1=arc[edge]+length*(j+1)/pieces;
                 if(!out.segments.empty()) {
                     bool connected=true;

@@ -66,6 +66,16 @@ public:
     static std::vector<double> weights(MpcController& c,const std::vector<double>& costs) {return c.computeWeights(costs);}
     static double rolloutCost(MpcController& c,const LFPC& base,const std::vector<double>& u,const Eigen::Vector3d& goal) {return c.rolloutSequence(base,u,goal,nullptr,0.).cost;}
     static bool inCorridorAt(const MpcController& c,const Eigen::Vector2d& position,double time) {return c.corridorFree(position,time);}
+    static void selectedSteps(MpcController& c, const std::vector<Eigen::Vector3d>& poses, double duration) {
+        c.timed_root_.setZero();
+        c.timed_root_yaw_=0.;
+        c.best_path_=poses;
+        c.best_times_.clear();
+        for(size_t i=0;i<poses.size();++i)c.best_times_.push_back((i+1)*duration);
+        c.best_yaws_.assign(poses.size(),0.);
+        c.first_step_samples_=1;
+        c.last_plan_valid_=true;
+    }
     static double timedCorridorPenalty(const MpcController& c,const Eigen::Vector2d& position,double time) {
         return c.timedCorridorPenalty(position,time);
     }
@@ -258,6 +268,8 @@ TEST(FootprintMpcRuntime, CaneOnlyTimedCollisionAndExecutionAge) {
     const TimedPedestrianCollision::Polygon obstacle{{.7,.49},{.74,.49},{.74,.53},{.7,.53}};
     ASSERT_TRUE(c.setTimedPedestrians({{obstacle,Eigen::Vector2d(0,-1)}},0.));
     c.plan(StaticMpcTestAccess::model(),Eigen::Vector3d(2,0,0));ASSERT_TRUE(c.lastPlanValid());
+    EXPECT_TRUE(c.revalidateTimedPath(.5,false));EXPECT_TRUE(c.lastPlanValid());
+    EXPECT_TRUE(c.collisionWitness().valid);EXPECT_FALSE(c.getDebugMetrics().timed_execution_safe);
     EXPECT_FALSE(c.revalidateTimedPath(.5));EXPECT_FALSE(c.lastPlanValid());
     EXPECT_TRUE(c.collisionWitness().valid);EXPECT_NEAR(c.collisionWitness().com.norm(),0.,1e-12);
 }
@@ -1254,6 +1266,39 @@ TEST(TimedMpcRuntime, FullFootprintCannotCoverAnUncertifiedHole) {
     const ConvexCorridor::Polygon shape{{-.5,-.5},{.5,-.5},{.5,.5},{-.5,.5}};
     EXPECT_FALSE(ConvexCorridor::containsFootprintInUnion(regions,boundary,{0.,0.},shape));
     EXPECT_TRUE(ConvexCorridor::containsFootprintInUnion(regions,boundary,{-.5,0.},shape));
+}
+
+TEST(TimedMpcRuntime, CorridorYieldKeepsTheLastReachableWaitingPose) {
+    MpcController c;
+    StaticMpcTestAccess::footprint(c,true);
+    StaticMpcTestAccess::selectedSteps(c,{{.5,0.,0.},{1.,0.,0.},{1.5,0.,0.}},.28);
+    const auto cell=[](double xmax) {
+        ConvexCorridor::Result region;
+        region.feasible=true;
+        region.segments={box(-1.,xmax,-1.,1.)};
+        return region;
+    };
+    ConvexCorridor::TimeLayers windows;
+    windows.layers={{0.,.56,{}, {cell(4.)}}, {.56,1.12,{}, {cell(1.)}}, {1.12,1.68,{}, {cell(4.)}}};
+    c.setTimedCorridor(windows);
+    EXPECT_DOUBLE_EQ(1.12,c.timedCorridorYieldDuration(0.));
+
+    windows.layers[1].cells={cell(1.55)};
+    c.setTimedCorridor(windows);
+    EXPECT_DOUBLE_EQ(0.,c.timedCorridorYieldDuration(0.)); // The first endpoint can wait.
+
+    ASSERT_TRUE(c.setTimedPedestrians({movingBox({5.,5.},{.5,0.})},0.));
+    windows.layers[1].cells={cell(1.38)};
+    c.setTimedCorridor(windows);
+    EXPECT_DOUBLE_EQ(1.12,c.timedCorridorYieldDuration(0.)); // The endpoint lost its reserve.
+
+    windows.layers[1].cells={cell(4.)};
+    c.setTimedCorridor(windows);
+    EXPECT_DOUBLE_EQ(0.,c.timedCorridorYieldDuration(0.)); // There is room to pass.
+
+    windows.layers[1].cells={cell(.6)};
+    c.setTimedCorridor(windows);
+    EXPECT_DOUBLE_EQ(0.,c.timedCorridorYieldDuration(0.)); // The root cannot wait here either.
 }
 
 TEST(TimedMpcRuntime, ExecutionEpochRecheckCatchesLatencyWithoutChangingModel) {

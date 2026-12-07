@@ -5,6 +5,7 @@
 #include <cmath>
 #include <iomanip>
 #include <sstream>
+#include <utility>
 
 namespace cane_planner {
 namespace {
@@ -66,37 +67,14 @@ void PlannerManager::publishHumanResponseLocked(const std::string& reason,bool m
     }
 }
 
-void PlannerManager::publishExecutionDecisionLocked(const std::string& reason) {
-    const bool stopped=reason!="OK";
-    if(mpc_stop_advice_pub_){std_msgs::Bool m;m.data=stopped;mpc_stop_advice_pub_.publish(m);}
+void PlannerManager::publishMpcStopAdvice(const std::string& reason) {
+    if(mpc_stop_advice_pub_){std_msgs::Bool m;m.data=reason!="OK";mpc_stop_advice_pub_.publish(m);}
     if(mpc_stop_reason_pub_){std_msgs::String m;m.data=reason;mpc_stop_reason_pub_.publish(m);}
-    if(stopped) {
-        ROS_WARN_THROTTLE(1.,"[MPC execution] STOP reason=%s phase=%.3f/%.3f",
-            reason.c_str(),execution_phase_,execution_root_.stepDuration());
-        publishTimedCollisionLocked(ros::Time::now(),false);
-        publishSelectedFootstepsLocked(ros::Time::now(),false);
-        if(reason=="TIMED_EXECUTION_COLLISION" && execution_witness_.valid && mpc_timed_collision_pub_) {
-            visualization_msgs::MarkerArray markers;visualization_msgs::Marker m;
-            m.header.frame_id="world";m.header.stamp=ros::Time::now();m.action=visualization_msgs::Marker::ADD;
-            m.ns="timed_rejected";m.id=0;m.type=visualization_msgs::Marker::LINE_STRIP;m.pose.orientation.w=1.;
-            m.scale.x=.04;m.color.r=1.;m.color.a=1.;m.lifetime=ros::Duration(.15);
-            const auto polygon=mpc_controller_->robotFootprintAt(execution_witness_.com,execution_witness_.yaw);
-            for(size_t j=0;j<=polygon.size();++j){geometry_msgs::Point p;p.x=polygon[j%polygon.size()].x();p.y=polygon[j%polygon.size()].y();p.z=.3;m.points.push_back(p);}
-            markers.markers.push_back(m);m.ns="timed_labels";m.type=visualization_msgs::Marker::TEXT_VIEW_FACING;
-            m.scale.z=.18;m.points.clear();m.pose.position.x=execution_witness_.com.x();m.pose.position.y=execution_witness_.com.y();m.pose.position.z=.65;m.text="Rejected";markers.markers.push_back(m);
-            mpc_timed_collision_pub_.publish(markers);
-        }
-        if(mpc_best_traj_pub_) {
-            visualization_msgs::Marker marker;marker.header.frame_id="world";marker.header.stamp=ros::Time::now();
-            marker.ns="mpc_best";marker.id=0;marker.action=visualization_msgs::Marker::DELETE;mpc_best_traj_pub_.publish(marker);
-        }
-    }
 }
 
 bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_only) {
     if(!execution_active_)return false;
     const auto began=std::chrono::steady_clock::now();
-    execution_witness_=MpcController::CollisionWitness();
     const double previous_phase=execution_phase_;
     const double duration=execution_root_.stepDuration();
     const double elapsed=(now-execution_clock_).toSec();
@@ -105,22 +83,35 @@ bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_
     const double target=std::min(duration,execution_phase_+delta);
     auto finish=[&](const std::string& reason) {
         execution_stop_reason_=reason;
+        // A failed spatial certificate must be retried even if the map stays unchanged.
+        if(reason=="INVALID_STATIC_CORRIDOR")execution_rebuild_corridor_=true;
         if(admission_only)return reason=="OK"; // manager publishes the admission decision once
         execution_clock_=now;
-        const bool stopped=reason!="OK";
-        if(stopped)publishSimOdom(true);
-        publishExecutionDecisionLocked(reason);
+        const bool held=reason!="OK";
+        publishMpcStopAdvice("OK");
+        if(held) {
+            ROS_WARN_THROTTLE(1.,"[MPC execution] Step unavailable reason=%s phase=%.3f/%.3f",
+                reason.c_str(),execution_phase_,duration);
+            publishSimOdom(true);
+            publishTimedCollisionLocked(now,false);
+            publishSelectedFootstepsLocked(now,false);
+            if(mpc_best_traj_pub_) {
+                visualization_msgs::Marker marker;marker.header.frame_id="world";marker.header.stamp=now;
+                marker.ns="mpc_best";marker.id=0;marker.action=visualization_msgs::Marker::DELETE;
+                mpc_best_traj_pub_.publish(marker);
+            }
+        }
         // A successful preflight has not yet moved or applied the selected cue.
-        publishHumanResponseLocked(reason,!stopped && execution_phase_>previous_phase);
+        publishHumanResponseLocked(reason,!held && execution_phase_>previous_phase);
         auto pose=lfpc_model_->getCOMPos();pose.z()=lfpc_model_->getNextIterState().z();
         publishHumanCaneLocked(pose,false);
         if(execution_diag_pub_) {
             std_msgs::Float64MultiArray m;
             std_msgs::MultiArrayDimension d;d.label="lfpc_execution_v1;0=version,1=epoch,2=phase,3=duration,4=advance,5=stopped,6=generation,7=validation_seconds";d.size=d.stride=8;m.layout.dim.push_back(d);
-            m.data={1.,now.toSec(),execution_phase_,duration,stopped?0.:execution_phase_-previous_phase,stopped?1.:0.,double(pedestrian_generation_),std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count()};
+            m.data={1.,now.toSec(),execution_phase_,duration,held?0.:execution_phase_-previous_phase,held?1.:0.,double(pedestrian_generation_),std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count()};
             execution_diag_pub_.publish(m);
         }
-        return !stopped;
+        return !held;
     };
     if(now.isZero() || elapsed<0. || duration<=0.)return finish("EXECUTION_CLOCK_INVALID");
     if(pedestrians_enabled_ && !pedestrianDataValid(now))return finish("DYNAMIC_DATA_INVALID");
@@ -139,6 +130,7 @@ bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_
     std::vector<double> phases{target,duration};
     for(double t=execution_phase_+.02;t<duration;t+=.02)phases.push_back(t);
     LFPC canonical;canonical.copyState(execution_root_);canonical.SetCtrlParams(execution_control_);canonical.updateOneStep();
+    const auto support_foot=canonical.getFootPosition();
     for(double t:canonical.getStepCOMTimes())if(t>=execution_phase_)phases.push_back(t);
     std::sort(phases.begin(),phases.end());
     phases.erase(std::unique(phases.begin(),phases.end(),[](double a,double b){return std::abs(a-b)<1e-10;}),phases.end());
@@ -166,7 +158,7 @@ bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_
             for(const auto& p:reference){social_lo=social_lo.cwiseMin(p);social_hi=social_hi.cwiseMax(p);}
         }
         for(const auto& s:samples){social_lo=social_lo.cwiseMin(s.position.head<2>());social_hi=social_hi.cwiseMax(s.position.head<2>());}
-        social_lo=social_lo.cwiseMin(canonical.getFootPosition());social_hi=social_hi.cwiseMax(canonical.getFootPosition());
+        social_lo=social_lo.cwiseMin(support_foot);social_hi=social_hi.cwiseMax(support_foot);
         const auto padding=V::Constant(convex_corridor_->getConfig().local_radius).eval();
         const V grid_lo = window ? window->bounds.min() : (social_lo-padding).eval();
         const V grid_hi = window ? window->bounds.max() : (social_hi+padding).eval();
@@ -184,6 +176,7 @@ bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_
             obstacles.push_back({geometry.hull,mpc_controller_->timedCollisionEnabled()?o.velocity:V::Zero()});
         }
     }
+    ConvexCorridor::Result rebuilt;
     if(rebuild) {
         // Re-certify the actual remaining support phase, not the remote global
         // reference. A blocked suffix must not prevent reaching the boundary
@@ -195,36 +188,42 @@ bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_
         auto config=convex_corridor_->getConfig();
         config.footprint=mpc_controller_->footprintConfig();config.root_yaw=current_yaw;
         builder.setConfig(config);
-        const auto rebuilt=builder.buildStatic(remainder,social_grid,currentPedestrianPolygonsLocked(ros::Time::now()));
+        rebuilt=builder.buildStatic(remainder,social_grid,currentPedestrianPolygonsLocked(ros::Time::now()),&support_foot);
         if(!rebuilt.feasible) {
             ROS_WARN_THROTTLE(1.,"[MPC execution] remaining-step corridor failed: %s",
                 ConvexCorridor::failureReasonName(rebuilt.failure_reason));
             return finish("INVALID_STATIC_CORRIDOR");
         }
-        execution_corridor_=rebuilt;execution_map_revision_=snapshot_revision;
-        execution_rebuild_corridor_=false;
     }
     if(!dynamic_check.bind(obstacles,shape))return finish("DYNAMIC_DATA_INVALID");
+    const auto& corridor=rebuild?rebuilt:execution_corridor_;
     auto in_corridor=[&](const V& p) {
         return p.allFinite() && (!window || window->bounds.contains(p)) &&
-            std::any_of(execution_corridor_.segments.begin(),execution_corridor_.segments.end(),
+            std::any_of(corridor.segments.begin(),corridor.segments.end(),
             [&](const ConvexCorridor::Segment& region){return ConvexCorridor::contains(region,p,1e-6);});
     };
-    if(!in_corridor(canonical.getFootPosition()))return finish("INVALID_STATIC_CORRIDOR");
+    if(!in_corridor(support_foot))return finish("INVALID_STATIC_CORRIDOR");
     for(const auto& s:samples) {
         // The spatial corridor constrains COM samples and the support foot. Future human-cane
         // envelopes are used only for time-matched pedestrian collision checks.
         if(!in_corridor(s.position.head<2>()))return finish("INVALID_STATIC_CORRIDOR");
     }
-    if(collision_->getStaticMapRevision()!=execution_map_revision_)return finish("INVALID_STATIC_CORRIDOR");
+    if(collision_->getStaticMapRevision()!=(rebuild?snapshot_revision:execution_map_revision_))return finish("INVALID_STATIC_CORRIDOR");
+    if(rebuild) {
+        execution_corridor_=std::move(rebuilt);
+        execution_map_revision_=snapshot_revision;
+        execution_rebuild_corridor_=false;
+    }
     const auto authorized=ros::Time::now();
     if(!authorizePedestrianFrameLocked(frame,authorized))return finish("DYNAMIC_DATA_INVALID");
     const double age=frame.enabled && mpc_controller_->timedCollisionEnabled()?(authorized-frame.stamp).toSec():0.;
-    for(const auto& s:samples)
-        if(dynamic_check.intersects(s.position.head<2>(),age+std::max(0.,s.phase-target),s.yaw)) {
-            execution_witness_={true,s.position.head<2>(),std::max(0.,s.phase-target),age,s.yaw};
-            return finish("TIMED_EXECUTION_COLLISION");
-        }
+    for(const auto& s:samples) {
+        const double future=std::max(0.,s.phase-target);
+        if(!dynamic_check.intersects(s.position.head<2>(),age+future,s.yaw))continue;
+        ROS_WARN_THROTTLE(.5,"[MPC execution] TIMED_EXECUTION_COLLISION phase=%.3f/%.3f future=%.3f s",
+            execution_phase_,duration,future);
+        break;
+    }
     if(admission_only)return true;
     lfpc_model_->copyState(executed);execution_phase_=target;
     odom_pos_=executed.getCOMPos();odom_vel_=executed.getNextIterState();

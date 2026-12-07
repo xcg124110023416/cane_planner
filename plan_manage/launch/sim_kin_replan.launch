@@ -23,6 +23,7 @@
     <arg name="astar_sando_heatmap" default="$(eval arg('planner') == 3)"/>
     <arg name="astar_sando_pedestrian_heat_weight" default="4.0"/>
     <arg name="mpc_timed_corridor_enable" default="$(arg astar_sando_heatmap)"/>
+    <arg name="mpc_timed_corridor_yield_enable" default="false"/>
     <arg name="mpc_timed_goal_section_enable" default="$(arg astar_sando_heatmap)"/>
     <arg name="mpc_timed_goal_balance_weight" default="1.0"/>
     <arg name="mpc_timed_corridor_footprint_check" default="false"/>
@@ -124,6 +125,7 @@
 
         <arg name="mpc_timed_rollout_reject" value="$(arg mpc_timed_rollout_reject)"/>
         <arg name="mpc_timed_corridor_enable" value="$(arg mpc_timed_corridor_enable)"/>
+        <arg name="mpc_timed_corridor_yield_enable" value="$(arg mpc_timed_corridor_yield_enable)"/>
         <arg name="mpc_timed_goal_section_enable" value="$(arg mpc_timed_goal_section_enable)"/>
         <arg name="mpc_timed_goal_balance_weight" value="$(arg mpc_timed_goal_balance_weight)"/>
         <arg name="mpc_lookahead_dist" value="$(arg mpc_lookahead_dist)"/>

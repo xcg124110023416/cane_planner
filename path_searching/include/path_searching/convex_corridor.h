@@ -102,8 +102,10 @@ public:
     // The pose origin is already inside the union. Contact or overlap returns zero.
     static double footprintClearance(const std::vector<BoundaryEdge>&, const Eigen::Vector2d& position,
                                      const Polygon& relative, double cap);
+    // Execution rebuilds can protect the current support foot in the root region.
     Result buildStatic(const std::vector<Eigen::Vector2d>&, const Grid&,
-                       const std::vector<Polygon>& dynamic_polygons = {}) const;
+                       const std::vector<Polygon>& dynamic_polygons = {},
+                       const Eigen::Vector2d* support_foot = nullptr) const;
     // Adaptive mode may retain a freshly certified connected prefix when a
     // farther geometric obstruction prevents full coverage. Callers must still
     // validate their entire local trajectory inside the returned regions.
@@ -130,7 +132,8 @@ public:
     const Config& getConfig() const { return cfg_; }
 private:
     Result build(const std::vector<Eigen::Vector2d>&, const Grid&,
-                 const std::vector<Polygon>&, bool allow_prefix) const;
+                 const std::vector<Polygon>&, bool allow_prefix,
+                 const Eigen::Vector2d* support_foot = nullptr) const;
     Config cfg_;
 };
 }

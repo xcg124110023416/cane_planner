@@ -11,6 +11,7 @@
   <arg name="remember_last" default="true"/>
   <arg name="editor_state_file" default=""/>
   <arg name="astar_sando_pedestrian_heat_weight" default="4.0"/>
+  <arg name="mpc_timed_corridor_yield_enable" default="false"/>
   <!-- Inherit planner defaults and pass through explicitly supplied launch overrides. -->
   <include file="$(find plan_manage)/launch/sim_kin_replan.launch" pass_all_args="true">
     <arg name="planner" value="3"/>

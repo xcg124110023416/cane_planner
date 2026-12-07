@@ -54,4 +54,4 @@
 
 `global_replan_period` 默认 0.2 s，可设置为 0.1–5 s。搜索在后台运行，新路线在步态边界经过走廊、MPPI 和执行检查后才提交到 `/astar/path`。检查失败时可用当期观测复查旧路线一次。
 
-`/mpc/stop_reason` 显示停步原因，`/mpc/convex_corridor_debug` 给出失败位置、覆盖长度和路线候选状态。`/mpc/execution_diagnostics` 记录实际步态阶段、推进量、停车状态和复检耗时。停步和恢复逻辑见 [行为说明](PLANNER3_BEHAVIOR_NOTES.md)，调度和提交条件见 [周期全局参考](development/planning-runtime/periodic-global-reference.md)。
+`/mpc/stop_reason` 显示主动停步建议的原因。无可执行步时查看 `Step unavailable` 日志，`/mpc/convex_corridor_debug` 给出失败位置、覆盖长度和路线候选状态。`/mpc/execution_diagnostics` 记录实际步态阶段、推进量、停车状态和复检耗时。停步和恢复逻辑见 [行为说明](PLANNER3_BEHAVIOR_NOTES.md)，调度和提交条件见 [周期全局参考](development/planning-runtime/periodic-global-reference.md)。

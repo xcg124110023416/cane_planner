@@ -189,6 +189,7 @@ def main():
     parser.add_argument('--mpc-seed', type=int, help='Planner 3 sampling seed')
     parser.add_argument('--timed-rollout-reject', action='store_true', help='Reject predicted pedestrian collisions across the full MPPI horizon')
     parser.add_argument('--timed-corridor', action='store_true', help='Explicitly enable the default Planner 3 time-layered corridor')
+    parser.add_argument('--timed-corridor-yield', action='store_true', help='Test early waiting with the time-layered corridor')
     parser.add_argument('--timed-corridor-preview', action='store_true', help='Display a preview of the time-layered walking corridor')
     parser.add_argument('--astar-pedestrian-heat-weight', type=float, help='Scale the SANDO pedestrian heat cost')
     parser.add_argument('--margin-cost', action='store_true', help='Enable Planner 3 safety-margin scoring')
@@ -230,6 +231,7 @@ def main():
         mpc_random_seed=args.mpc_seed,
         mpc_timed_rollout_reject=args.timed_rollout_reject or None,
         mpc_timed_corridor_enable=args.timed_corridor or None,
+        mpc_timed_corridor_yield_enable=args.timed_corridor_yield or None,
         timed_corridor_preview=args.timed_corridor_preview or None,
         mpc_margin_cost_enable=args.margin_cost or None,
         mpc_passing_mode_enable=args.passing_mode or None,

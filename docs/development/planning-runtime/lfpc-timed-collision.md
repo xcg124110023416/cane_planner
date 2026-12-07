@@ -41,9 +41,10 @@ At admission, recheck the root and each sample belonging to the first support
 phase at the actual execution epoch. Full-horizon mode also rechecks the selected
 suffix. First-step admission includes its turning sweep and endpoint. The next
 step's turn is part of the suffix even when it shares the endpoint timestamp.
-A collision in the checked interval invalidates the plan and publishes
-`TIMED_EXECUTION_COLLISION`; LFPC state remains frozen, existing STOP odometry
-continues. No retry after execution rejection, deadline widening, old-prediction fallback or moving output. Periodic full global A* may supply a pending reference before MPPI; it still needs this final execution check.
+A collision in the checked interval logs `TIMED_EXECUTION_COLLISION` and
+keeps a valid selected step. A pending global reference still needs a valid
+planning corridor, MPPI result and current observation token before adoption.
+The optional full-horizon rollout gate still controls candidate filtering.
 One bounded collision witness retains COM, future offset and source age at check.
 
 Production lightweight mode (planner3 && simulation && !gazebo) queues the first
@@ -59,17 +60,20 @@ continues during the phase, but controls/reference adoption wait for its boundar
 Before EACH advance, bind a fresh accepted observation and rebuild its geometry.
 Check COM samples and support-foot containment in the admitted corridor union.
 No per-point static-map query is made. An unchanged selected-map revision retains
-the admitted corridor. On a selected-map change, rebuild current-frame FIRI from
-the actual pose along the COMPLETE remaining support-phase COM polyline, using
-the same selected-grid classifier and current pedestrian hulls. Protect only the
-actual current human-cane hull; check the support foot and all remaining COM
-samples against the rebuilt union. Do not rebuild execution free space from the
+the admitted corridor while it passes containment. On a selected-map change or a
+failed spatial certificate, rebuild current-frame FIRI from the actual pose along
+the COMPLETE remaining support-phase COM polyline, using the same selected-grid
+classifier and current pedestrian hulls. Protect the actual current human-cane
+hull and the current support foot in the root region. Validate the support foot,
+all remaining COM samples, and the map revision before committing the replacement.
+Do not rebuild execution free space from the
 remote global reference: an obstructed reference suffix must not freeze an
 otherwise safe remaining support phase. A successful execution rebuild is private
 to that admitted phase; it neither replaces the planning reference/visible planning
 corridor nor bypasses full FIRI/MPPI authorization at the next boundary. A failed
-remaining-step rebuild/containment still freezes the original phase. Reject a map
-revision change during planning before admission.
+remaining-step rebuild/containment freezes the original phase and leaves a rebuild
+pending. Fresh observations can clear the failure even with an unchanged map
+revision. Reject a map revision change during planning before admission.
 Grid snapshots and revision reads use the local producer mutex. The local
 revision changes on changed ESDF distance values/reset, not identical recomputes;
 unselected local updates do not invalidate a fixed global static backend. Do not apply future full-hull static SAT or
@@ -77,11 +81,18 @@ full-hull containment in that spatial corridor. Dynamic checks retain the comple
 human-cane envelope at current/proposed poses, nominal LFPC samples, additional
 20ms samples and root yaw sweep. Reauthorize that original current token immediately
 before advance. Dynamic query time is source_age + max(0,sample_phase-target_phase).
-Thus current/proposed poses use the current epoch; remaining poses use their
-remaining phase offset. New blockers or stale input freeze actual pose/phase,
-publish zero-twist heartbeat and STOP, and prevent clock catch-up. Fresh clear
-observations may resume the checked remainder; no midphase steering optimization
-or physical braking is claimed. Other plant adapters retain prior behavior.
+Current/proposed poses use the current epoch. Remaining poses use their
+remaining phase offset. Overlap during this check is logged. If the execution
+corridor, observation token, clock or LFPC state cannot support a step, the
+lightweight plant holds its current pose and publishes a zero-twist heartbeat.
+Fresh valid inputs may resume the checked remainder. The diagnostic preserves
+the cause and phase for analysis.
+
+`/mpc/stop_advice` and `/mpc/stop_reason` carry active advice only. The planner
+issues it for `CORRIDOR_YIELD` or for an optimization with a valid corridor
+and no feasible trajectory. Unavailable steps are logged as `Step unavailable`.
+A stop reason of `OK` indicates the absence of active advice. The execution
+diagnostics separately report actual advancement and plant holds.
 
 Default FIRI excludes static cells and current pedestrians, with the actual
 current human-cane hull protected. The optional `mpc/timed_corridor_enable` mode
@@ -91,8 +102,21 @@ require the COM and support feet to stay in the spatial union of all windows.
 Window violations throughout the rollout incur a time-discounted distance cost.
 First-step execution uses the spatial union and the execution-age SAT check. When enabled,
 `mpc/timed_corridor_footprint_check` adds full-horizon hull containment for
-weighted proposals and final replay. Waiting/speed
-actions are not added. This certifies only sampled configured rigid-envelope poses
+weighted proposals and final replay. The lightweight simulation can enable
+`mpc_timed_corridor_yield_enable:=true` (`--timed-corridor-yield` in pedsim) to
+test yielding from the existing layers before scheduling a support phase.
+The check uses the selected rollout and finds its first footprint outside the
+matching layer. A timed obstruction must fit in another layer to establish that
+there is a change in availability. The current pose must fit in every layer until
+that obstruction clears or the prediction ends. If the certified prefix reaches
+a later support boundary with enough room to wait, execution can continue.
+For a later waiting pose, the required distance from the corridor boundary is
+the maximum observed pedestrian travel over one support phase. A yield publishes
+`CORRIDOR_YIELD`, holds the current phase boundary, and plans again using current
+observations. No resampling or separate corridor construction is needed. The
+first-step and execution-time overlap checks still produce diagnostics.
+
+This certifies only sampled configured rigid-envelope poses
 under CV; no continuous swept LIPM, acceleration/turning uncertainty or physical
 braking claim. Lightweight motion now follows model time within callback jitter;
 stalls/STOP slow or freeze that motion rather than skipping unchecked phases.
@@ -102,7 +126,7 @@ stalls/STOP slow or freeze that motion rather than skipping unchecked phases.
 `/mpc/timed_best_path` is nav_msgs/Path in world. The initial header stamp is the
 execution epoch in the default mode, or the shared prediction epoch in time-layered mode;
 pose stamps are epoch + actual future offsets, positions keep spatial Z. It is
-empty on STOP, fresh empty/disabled input, reset or arrival.
+empty on STOP, an unavailable step, fresh empty/disabled input, reset or arrival.
 `/mpc/timed_collision` is a dedicated world MarkerArray with DELETEALL before each
 frame, bounded lifetimes and stable timed_robot/timed_pedestrian/timed_labels
 namespaces. At most ten matched pairs with +seconds text; cyan-to-magenta
@@ -113,8 +137,7 @@ MPC_TimedCollision. Recorders include both topics.
 During lightweight execution this display is replaced by the checked REMAINING
 first support phase, with current authorization epoch and remaining offsets;
 markers subsample every third pose and expire after .15s. It must not keep old
-whole-horizon timestamps. STOP clears the path and can show a current rejected
-execution footprint. MPC_HumanCane shows actual pose in this mode; best_traj
+whole-horizon timestamps. An unavailable step clears the path. MPC_HumanCane shows actual pose in this mode; best_traj
 remains the last MPPI prediction, not current execution authorization.
 
 `/mpc/timed_plan` independently retains the latest selected full-horizon marker
@@ -146,8 +169,8 @@ plant advances. See [lfpc-mppi.md](./lfpc-mppi.md) for the optimizer contract.
 Tests cover SAT contact/containment/rotated separation/invalid/empty/CV;
 controller sample timing/copy/reset, first-step admission with a colliding suffix, full-horizon opt-in rejection, source age,
 latency rejection and ablation; manager captured snapshot and source-age binding,
-matched future marker/path stamps and empty cleanup, execution-time STOP before
-integration with frozen odometry. Add exact LFPC endpoint equivalence, phase and
+matched future marker/path stamps and empty cleanup, continued advancement during
+reported overlap, and frozen odometry without STOP advice when a step is unavailable. Add exact LFPC endpoint equivalence, phase and
 support switching; a blocked retained reference must allow a safe remaining step
 to finish and a fresh global candidate/MPPI plan to be adopted at the boundary;
 an actual midphase blocker must preserve state/foot/phase and resume after clear.

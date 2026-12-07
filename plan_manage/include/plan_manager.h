@@ -84,6 +84,7 @@ namespace cane_planner
         bool corridor_preview_enabled_ = false;
         bool timed_corridor_preview_ = false;
         bool mpc_timed_corridor_enabled_ = false;
+        bool mpc_timed_corridor_yield_enabled_ = false;
         bool mpc_timed_goal_section_enabled_ = false;
         int timed_corridor_max_segments_ = 3;
         double timed_corridor_max_segment_length_ = 1.;
@@ -307,7 +308,6 @@ namespace cane_planner
         ros::Time execution_clock_;
         ConvexCorridor::Result execution_corridor_;
         CollisionDetection::MapRevision corridor_map_revision_, execution_map_revision_;
-        MpcController::CollisionWitness execution_witness_;
         std::mutex fsmMutex_;
         ros::Timer execution_timer_;
         ros::Publisher execution_diag_pub_, mppi_replay_pub_;
@@ -321,7 +321,7 @@ namespace cane_planner
         void publishHumanResponseLocked(const std::string& reason, bool moved=false);
         void executionCallback(const ros::TimerEvent&);
         bool advanceExecutionLocked(const ros::Time& now, bool admission_only=false);
-        void publishExecutionDecisionLocked(const std::string& reason);
+        void publishMpcStopAdvice(const std::string& reason);
 
         Eigen::Vector3d mpc_sim_goal_;
 

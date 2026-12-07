@@ -405,6 +405,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             nh.param("convex_corridor/preview_period",corridor_preview_period_,.2);
             nh.param("timed_corridor/preview",timed_corridor_preview_,false);
             nh.param("mpc/timed_corridor_enable",mpc_timed_corridor_enabled_,false);
+            nh.param("mpc/timed_corridor_yield_enable",mpc_timed_corridor_yield_enabled_,false);
             nh.param("mpc/timed_goal_section_enable",mpc_timed_goal_section_enabled_,false);
             nh.param("timed_corridor/max_segments",timed_corridor_max_segments_,3);
             nh.param("timed_corridor/max_segment_length",timed_corridor_max_segment_length_,1.);
@@ -3613,19 +3614,32 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         bool timed_execution_blocked = false;
         if (convex_corridor_result.feasible && mpc_controller_->lastPlanValid()) {
             timed_execution_blocked = !mpc_controller_->revalidateTimedPath(
-                pedestrians_enabled_ ? (execution_epoch-planned_frame.stamp).toSec() : 0.);
+                pedestrians_enabled_ ? (execution_epoch-planned_frame.stamp).toSec() : 0.,
+                /*reject_overlap=*/false);
+            const auto& hit = mpc_controller_->collisionWitness();
+            if(hit.valid) {
+                ROS_WARN_THROTTLE(.5,"[MPC admission] TIMED_EXECUTION_COLLISION future=%.3f s",
+                                  hit.future_time);
+            }
             if(!mpc_timed_corridor_enabled_)prediction_epoch=execution_epoch;
         }
-        const bool refreshed=!pending_route.empty() && convex_corridor_result.feasible && mpc_controller_->lastPlanValid();
+        const double corridor_yield_duration = mpc_timed_corridor_yield_enabled_ && timed_sim_execution_ &&
+            planned_frame.enabled && !pedestrian_observations_.empty() && convex_corridor_result.feasible &&
+            mpc_controller_->lastPlanValid() ?
+            mpc_controller_->timedCorridorYieldDuration((execution_epoch-prediction_epoch).toSec()) : 0.;
+        const bool corridor_yield=corridor_yield_duration>0.;
+        const bool refreshed=!pending_route.empty() && convex_corridor_result.feasible &&
+                             mpc_controller_->lastPlanValid() && !corridor_yield;
         if(!pending_route.empty() && !refreshed) {
-            if(timed_execution_blocked)global_replan_reason_="EXECUTION_REJECTED";
+            if(corridor_yield)global_replan_reason_="CORRIDOR_YIELD";
+            else if(timed_execution_blocked)global_replan_reason_="EXECUTION_REJECTED";
             else if(convex_corridor_result.failure_reason==ConvexCorridor::FailureReason::DYNAMIC_DATA_INVALID)
                 global_replan_reason_="EXPIRED";
         }
         transaction_diag_[17]=std::chrono::duration<double>(std::chrono::steady_clock::now()-authorization_started).count();
         Eigen::Vector3d new_com = current_com;
         bool response_execution_blocked=false;
-        if (convex_corridor_result.feasible && mpc_controller_->lastPlanValid()) {
+        if (convex_corridor_result.feasible && mpc_controller_->lastPlanValid() && !corridor_yield) {
             // Admit lightweight execution, or integrate the other plant adapter,
             // immediately after authorization and before debug/visual output.
             const auto integration_started=std::chrono::steady_clock::now();
@@ -3716,13 +3730,16 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         }
 
         const auto dbg = mpc_controller_->getDebugMetrics();
-        const bool stop_advice = response_execution_blocked || !convex_corridor_result.feasible || !mpc_controller_->lastPlanValid();
-        const std::string stop_reason = response_execution_blocked ? execution_stop_reason_ : stop_advice ?
-            (convex_corridor_result.feasible ? (timed_execution_blocked ? "TIMED_EXECUTION_COLLISION" :
-                 (mpc_timed_corridor_enabled_ ? "NO_FEASIBLE_TIMED_TRAJECTORY" : "NO_FEASIBLE_TRAJECTORY")) :
-                (convex_corridor_result.failure_reason==ConvexCorridor::FailureReason::DYNAMIC_DATA_INVALID ||
-                 convex_corridor_result.failure_reason==ConvexCorridor::FailureReason::DYNAMIC_REFERENCE_BLOCKED ?
-                    ConvexCorridor::failureReasonName(convex_corridor_result.failure_reason) : "INVALID_STATIC_CORRIDOR")) : "OK";
+        const bool no_feasible_trajectory = convex_corridor_result.feasible &&
+                                            !timed_execution_blocked && !mpc_controller_->lastPlanValid();
+        const bool stop_advice = corridor_yield || no_feasible_trajectory;
+        const bool step_unavailable = stop_advice || response_execution_blocked ||
+                                      !convex_corridor_result.feasible || timed_execution_blocked;
+        const std::string stop_reason = corridor_yield ? "CORRIDOR_YIELD" : no_feasible_trajectory ?
+            (mpc_timed_corridor_enabled_ ? "NO_FEASIBLE_TIMED_TRAJECTORY" : "NO_FEASIBLE_TRAJECTORY") : "OK";
+        const std::string step_reason = response_execution_blocked ? execution_stop_reason_ :
+            timed_execution_blocked ? "EXECUTION_MODEL_INVALID" : !convex_corridor_result.feasible ?
+            ConvexCorridor::failureReasonName(convex_corridor_result.failure_reason) : stop_reason;
         if(mpc_timed_corridor_enabled_) {
             planning_preview.epoch=prediction_epoch;
             planning_preview.dynamic=planned_frame.enabled;
@@ -3732,21 +3749,21 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         }
         const double display_age=mpc_timed_corridor_enabled_ && planned_frame.enabled?
             (prediction_epoch-planned_frame.stamp).toSec():-1.;
-        publishTimedCollisionLocked(prediction_epoch, !stop_advice, display_age);
-        publishSelectedFootstepsLocked(prediction_epoch, !stop_advice);
-        std_msgs::Bool stop_msg;
-        stop_msg.data = stop_advice;
-        mpc_stop_advice_pub_.publish(stop_msg);
-        std_msgs::String reason_msg;
-        reason_msg.data = stop_reason;
-        mpc_stop_reason_pub_.publish(reason_msg);
-        publishHumanResponseLocked(stop_reason);
-        if (stop_advice)
+        publishTimedCollisionLocked(prediction_epoch, !step_unavailable, display_age);
+        publishSelectedFootstepsLocked(prediction_epoch, !step_unavailable);
+        publishMpcStopAdvice(stop_reason);
+        publishHumanResponseLocked(step_reason);
+        if (step_unavailable)
         {
             mpc_controller_->resetWarmStart();
-            ROS_WARN_THROTTLE(0.5, "[MPC] STOP reason=%s valid=%.2f",
-                              stop_reason.c_str(), dbg.valid_sample_ratio);
-            // Do not leave yesterday's feasible prediction visible on a STOP frame.
+            if(stop_advice) {
+                ROS_WARN_THROTTLE(0.5, "[MPC] STOP reason=%s valid=%.2f",
+                                  stop_reason.c_str(), dbg.valid_sample_ratio);
+            } else {
+                ROS_WARN_THROTTLE(0.5, "[MPC] Step unavailable reason=%s valid=%.2f",
+                                  step_reason.c_str(), dbg.valid_sample_ratio);
+            }
+            // Withdraw the previous prediction when no step can be issued.
             visualization_msgs::Marker clear;
             clear.header.frame_id = "world";
             clear.header.stamp = ros::Time::now();

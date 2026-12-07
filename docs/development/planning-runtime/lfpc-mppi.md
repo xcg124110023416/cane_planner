@@ -211,11 +211,11 @@ allocated. The manager publishes `/mpc/selected_footsteps` after authorization;
 the RViz display is a nominal plan snapshot and does not promise execution of
 the whole horizon. See the operator marker contract for colors and clearing.
 
-Existing manager accepted-observation transaction, source freshness, final
-execution-epoch timed revalidation, frozen-LFPC STOP and stopped odometry remain
-unchanged. Failed planning or manager STOP clears warm start. A retained sequence
-is never an unvalidated trajectory from an older observation. The final source
-check can still reject an apparently successful optimizer result. Lightweight
+The manager validates the original observation token and the certified corridor
+before accepting a step. Time-matched pedestrian overlap is recorded. An
+unavailable step clears the warm start and holds the lightweight plant in place.
+The final source check can make an apparently successful optimizer result
+unavailable. Lightweight
 mode queues the first support phase after authorization and executes exact LFPC
 samples on a 20ms timer, rechecking current geometry and remaining-step times before
 each actual advance. Reoptimize steering at support boundaries, not each timer tick.
@@ -267,8 +267,8 @@ is replaced by optimization_evidence (Float64MultiArray, version 1):
 Nonfinite/unavailable costs serialize as -1. Retained-best cost is nonincreasing
 by construction; weighted costs need not be monotonic. Evidence is published
 before final execution authorization and does not certify that integration
-occurred. Debug fields 28/29 indicate admission-time revalidation; STOP and the
-lightweight execution_diagnostics describe current execution decisions.
+occurred. Debug fields 28/29 record the admission-time overlap check.
+STOP topics report stop advice and lightweight execution diagnostics report plant holds and advancement.
 
 Existing debug indices are retained. Field 1 is valid/evaluated sampled ratio,
 7 is sampled count, 16/17 are valid sampled counts, 15 is -1 unavailable, 20 is
