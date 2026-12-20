@@ -3,3 +3,24 @@
 
 # Local thesis materials.
 /docs/thesis/
+
+# Local sensor replay exports at the repository root.
+/alignment.csv
+/bench[0-9]*.csv
+/bench[0-9]*.csv.pairs
+/camera_color_image_raw.csv
+/camera_depth_image_rect_raw.csv
+/depth.csv
+/master.log
+/mavros_local_position_pose.csv
+/metrics.json
+/pointcloud.csv
+/samples.jpg
+/*.bag
+/*.bag.active
+
+# Local Planner 3 experiment reports.
+/docs/PLANNER3_CORRIDOR_ABLATION.md
+/docs/PLANNER3_INTERACTIVE_SAT.md
+/docs/PLANNER3_NARROW_CROSSING.md
+/docs/PLANNER3_TURN_LIMIT.md
