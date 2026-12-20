@@ -89,13 +89,17 @@ class TrialRecord:
                 if a.type != 2:
                     people.setdefault(a.id, []).append([batch.header.stamp.to_sec(), a.pose.position.x, a.pose.position.y])
         sizes = sorted({(s.x, s.y) for m in observations for s in m.size})
-        assert self.occupied and len(sizes) == 1 and people and odoms
+        assert self.occupied and odoms
+        if scene["pedestrians"]:
+            assert len(sizes) == 1 and people
+        else:
+            assert not people and not sizes
         # JSON null denotes unavailable ROS diagnostics.
         def finite(rows):
             return [[v if math.isfinite(v) else None for v in row] for row in rows]
         trace = dict(goal=goal.header.stamp.to_sec(), arrival=self.arrivals, scene=scene,
                      config_sha256=self.config_hash, robot=list(map(robot, odoms)), pedestrians=people,
-                     pedestrian_size=sizes[0], stop_reasons=self.stops, corridor_status=self.corridor_status,
+                     pedestrian_size=sizes[0] if sizes else None, stop_reasons=self.stops, corridor_status=self.corridor_status,
                      resolution=self.resolution, occupied=self.occupied,
                      execution=finite(execution), transactions=finite(transactions),
                      optimization=finite([m.data for m in evidence]))

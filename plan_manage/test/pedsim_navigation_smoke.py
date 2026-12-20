@@ -24,6 +24,7 @@ import xmlrpc.client
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('scenario', nargs='?', default='crowd_2')
+parser.add_argument('--rviz', action='store_true', help='Show the live round in RViz')
 parser.add_argument('--edit-scene', action='store_true')
 parser.add_argument('--repeat-goals', action='store_true')
 parser.add_argument('--clock-jumps', action='store_true')
@@ -33,11 +34,18 @@ parser.add_argument('--reaction-delay', type=float, default=.3)
 parser.add_argument('--margin-cost', action='store_true')
 parser.add_argument('--passing-mode', action='store_true')
 parser.add_argument('--goal-offset-y', type=float, default=0., help='Offset the preset robot goal to exercise steering')
+parser.add_argument('--astar-pedestrian-heat-weight', type=float, help='Override only the SANDO pedestrian heat weight')
 parser.add_argument('--mpc-seed', type=int, default=0)
 parser.add_argument('--corridor-comfort', type=float, default=.25)
 parser.add_argument('--trial-dir', type=Path, help='Write a new directory with paired-trial evidence')
 parser.add_argument('--capture-input', action='store_true', help='Save first bilateral and supported MPPI inputs')
+parser.add_argument('--calibration-yaml', type=Path, help='Load a blank experiment scene before the goal and record its tracks')
+parser.add_argument('--empty-reference', action='store_true', help='Clear pedestrians for a calibration reference')
 args = parser.parse_args()
+if args.empty_reference and not args.calibration_yaml:
+    parser.error('empty-reference requires calibration-yaml')
+if args.calibration_yaml and (not args.trial_dir or args.edit_scene or args.repeat_goals or args.clock_jumps or args.capture_input):
+    parser.error('calibration requires trial-dir and a single unmodified round')
 if args.capture_input and not (args.passing_mode and args.trial_dir):
     parser.error('capture-input requires passing-mode and trial-dir')
 if args.trial_dir:
@@ -55,13 +63,16 @@ if args.goal_offset_y: evidence_tag += '-goal-y'+str(args.goal_offset_y)
 package=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(package/'scripts'))
 from export_pedsim_blank import load_blank_scene
-scene=load_blank_scene(scenario)
+scene=load_blank_scene(scenario, args.calibration_yaml)
+if args.empty_reference:
+    scene['pedestrians'] = []
 expected_people=len(scene['pedestrians'])
 with socket.socket() as sock:
     sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
 os.environ['ROS_MASTER_URI'] = 'http://127.0.0.1:%d' % port
 os.environ['ROS_HOSTNAME'] = '127.0.0.1'
-os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+if not args.rviz:
+    os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 os.environ.pop('ROS_IP', None)
 logpath = Path('/tmp/cane-pedsim-%s-%s.log' % (evidence_tag, scenario))
 if args.trial_dir: logpath = args.trial_dir/'ros.log'
@@ -85,8 +96,11 @@ if clock_test:
     baseline_offset = realtime_offset()
 clock_changes = []
 round_command = ['bash', str(package/'scripts/start_pedsim_navigation.sh'),
-                            'start', '--world', 'blank', '--scenario', scenario, '--fresh-scene', '--no-rviz',
+                            'start', '--world', 'blank', '--scenario', scenario, '--fresh-scene',
                             '--pedestrian-mode', args.pedestrian_mode, '--port', str(port)]
+if args.astar_pedestrian_heat_weight is not None:
+    round_command += ['--astar-pedestrian-heat-weight', str(args.astar_pedestrian_heat_weight)]
+if not args.rviz: round_command.append('--no-rviz')
 if args.human_response: round_command += ['--human-response', '--reaction-delay', str(args.reaction_delay)]
 round_command += ['--mpc-seed', str(args.mpc_seed), '--corridor-comfort', str(args.corridor_comfort)]
 if args.margin_cost: round_command += ['--margin-cost']
@@ -134,6 +148,12 @@ try:
         rospy.Subscriber('/mpc/path', NavPath, lambda msg: paths.append(len(msg.poses)), queue_size=10),
         rospy.Subscriber('/simulation_generator/global_cloud', PointCloud2,
                          lambda msg: clouds.append((msg.width*msg.height, msg.header.frame_id)), queue_size=1)]
+    if args.calibration_yaml:
+        routes = []
+        def record_route(msg):
+            routes.append((rospy.Time.now().to_sec(), msg.header.stamp.to_sec(),
+                           [[p.pose.position.x, p.pose.position.y] for p in msg.poses]))
+        subscribers.append(rospy.Subscriber('/astar/path', NavPath, record_route, queue_size=20))
     recorder = None
     if args.trial_dir:
         from mppi_trial_record import TrialRecord
@@ -151,7 +171,7 @@ try:
     start.pose.pose.position.x, start.pose.pose.position.y = scene['robot_start']; start.pose.pose.orientation.w = 1.
     startpub.publish(start)
     time.sleep(1.)
-    if edit_scene:
+    if edit_scene or args.calibration_yaml:
         from cane_pedestrian import social_scene
         from plan_manage.msg import SocialSceneState
         from plan_manage.srv import ControlSocialScene, ControlSocialSceneRequest
@@ -160,11 +180,12 @@ try:
         assert state.ready
         robot_before = odoms[-1].pose.pose.position
         edited = social_scene.from_startup(scene)
-        for config, expected in zip(edited['pedestrians'], scene['pedestrians']):
-            config['desired_speed'] *= .85
-            config['start'][1] += .2
-            config['goal'][1] += .2
-            expected['desired_max_speed'] = config['desired_speed']
+        if edit_scene:
+            for config, expected in zip(edited['pedestrians'], scene['pedestrians']):
+                config['desired_speed'] *= .85
+                config['start'][1] += .2
+                config['goal'][1] += .2
+                expected['desired_max_speed'] = config['desired_speed']
         response = rospy.ServiceProxy('/pedsim_scene/control', ControlSocialScene)(
             ControlSocialSceneRequest(command='load',expected_revision=state.revision,
                                      scenario_yaml=social_scene.dumps(edited)))
@@ -199,8 +220,30 @@ try:
         if odoms:
             p = odoms[-1].pose.pose.position
             reached = math.hypot(p.x-goal.pose.position.x, p.y-goal.pose.position.y) < .2
-            if reached and time.monotonic()-began >= 9. and (not (repeat_goals or recorder) or arrivals): break
+            if (reached or (args.calibration_yaml and arrivals)) and time.monotonic()-began >= 9. and (not (repeat_goals or recorder) or arrivals): break
         time.sleep(.1)
+    if args.calibration_yaml:
+        # Wait for ground truth bracketing arrival. Do not extrapolate the last pedestrian pose.
+        if recorder.arrivals:
+            cutoff = recorder.arrivals[0]
+            until = time.monotonic() + 1.
+            while time.monotonic() < until:
+                if all(stream and stream[-1].header.stamp.to_sec() >= cutoff
+                       for stream in (agents, observations, odoms)):
+                    break
+                time.sleep(.01)
+        stamp = goal.header.stamp.to_sec()
+        batches = [b for b in agents if b.header.stamp.to_sec() >= stamp]
+        inputs = [m for m in observations if m.header.stamp.to_sec() >= stamp]
+        assert len(batches) >= 20 and len(inputs) >= 20 and 'RUNNING' in statuses
+        assert all(m.num == expected_people for m in inputs)
+        assert all(sum(a.type != 2 for a in b.agent_states) == expected_people for b in batches)
+        assert clouds and all(n == 162120 and frame == 'world' for n, frame in clouds)
+        recorder.save(goal, scene, odoms, batches, inputs, execution, transactions, optimization_evidence)
+        (args.trial_dir/'routes.json').write_text(json.dumps(
+            [row for row in routes if row[0] >= stamp], allow_nan=False))
+        print('Calibration', scenario, 'people', expected_people, 'frames', len(inputs), 'arrival', recorder.arrivals)
+        sys.exit(0)
     if recorder:
         recorder.save(goal, scene, odoms, agents, observations, execution, transactions, optimization_evidence)
     if repeat_goals:

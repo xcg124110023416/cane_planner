@@ -94,6 +94,8 @@
     <arg name="mpc_margin_cost_enable" default="false"/>
     <arg name="mpc_d_corridor_comfort" default="0.25"/>
     <arg name="mpc_w_corridor_margin" default="6.0"/>
+    <arg name="mpc_w_steer" default="0.5"/>
+    <arg name="mpc_w_dapi" default="0.2"/>
     <arg name="mpc_random_seed" default="0"/>
     <arg name="mpc_passing_mode_enable" default="false"/>
     <arg name="mpc_passing_interact_dist" default="2.8"/>
@@ -327,14 +329,14 @@
         <!-- Planner 3: goal, steering magnitude and steering variation only.
              Static collision and the A* spatial corridor are mandatory hard checks. -->
         <!-- 转向幅度代价：惩罚|api|绝对值，越大越走直线 -->
-        <param name="mpc/w_steer" value="0.5" type="double"/>
+        <param name="mpc/w_steer" value="$(arg mpc_w_steer)" type="double"/>
         <!-- planner=4的动态势场参数；planner=3不读取，保留共享launch接口。 -->
         <param if="$(eval arg('planner') == 4)" name="mpc/w_risk" value="$(arg mpc_w_risk)" type="double"/>
         <param if="$(eval arg('planner') == 4)" name="mpc/dynamic_hard_reject_enable" value="$(arg mpc_enable_dynamic_hard_reject)" type="bool"/>
         <!-- goal已归一化：最终距离/horizon步数×权重 -->
         <param name="mpc/w_goal" value="25.0" type="double"/>
         <!-- 转向变化率惩罚权重：越大越平滑，越小越灵活（0=不限制） -->
-        <param name="mpc/w_dapi" value="0.2" type="double"/>
+        <param name="mpc/w_dapi" value="$(arg mpc_w_dapi)" type="double"/>
         <!-- planner=4及风险场可视化使用；不作为planner=3行人约束。 -->
         <param if="$(eval arg('planner') == 4)" name="mpc/risk_hard_threshold_ratio" value="0.4" type="double"/>
         <!-- 保留planner=4读取的兼容参数；planner=3静态碰撞直接拒绝，不读取这些权重。 -->
