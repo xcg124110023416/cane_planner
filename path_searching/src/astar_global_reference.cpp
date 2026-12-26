@@ -17,7 +17,14 @@ bool buildSandoHeatmap(const Astar::GlobalReferenceQuery& query,
     const auto& grid=query.grid;
     const double wall_radius=.5, tube_radius=.5, max_base_radius=.8;
     heat.assign(grid.blocked.size(),0.f);
-    auto paint=[&](const V& lo,const V& hi,double radius,double strength,std::vector<float>& target) {
+    const bool time_atten_active = query.sando_time_attenuation_enable &&
+        std::isfinite(query.sando_time_attenuation_v_ref) && query.sando_time_attenuation_v_ref > 0. &&
+        std::isfinite(query.sando_time_attenuation_sigma_t) && query.sando_time_attenuation_sigma_t > 0.;
+    const double inv_v_ref = time_atten_active ? (1.0 / query.sando_time_attenuation_v_ref) : 0.0;
+    const double inv_two_sigma_t2 = time_atten_active ?
+        (0.5 / (query.sando_time_attenuation_sigma_t * query.sando_time_attenuation_sigma_t)) : 0.0;
+    auto paint=[&](const V& lo,const V& hi,double radius,double strength,std::vector<float>& target,
+                   bool apply_time_atten=false,double t_k=0.) {
         const V first=((lo-grid.origin-V::Constant(radius))/grid.resolution).array().floor()
             .matrix().cwiseMax(V::Zero());
         const V last=((hi-grid.origin+V::Constant(radius))/grid.resolution).array().floor()
@@ -31,7 +38,14 @@ bool buildSandoHeatmap(const Astar::GlobalReferenceQuery& query,
                 const V point=grid.origin+grid.resolution*V(x+.5,y+.5);
                 const double distance=(lo-point).cwiseMax(point-hi).cwiseMax(V::Zero()).norm();
                 const double falloff=std::max(0.,1.-distance/radius);
-                target[index]=std::max(target[index],float(strength*falloff*falloff));
+                if(falloff<=0.)continue;
+                double val=strength*falloff*falloff;
+                if(apply_time_atten) {
+                    const double t_r=(point-query.start).norm()*inv_v_ref;
+                    const double dt=t_r-t_k;
+                    val*=std::exp(-(dt*dt)*inv_two_sigma_t2);
+                }
+                target[index]=std::max(target[index],float(val));
             }
         }
         return true;
@@ -64,10 +78,11 @@ bool buildSandoHeatmap(const Astar::GlobalReferenceQuery& query,
         std::fill(tube.begin(),tube.end(),0.f);
         const double reach=std::min(max_base_radius,.5*(hi-lo).maxCoeff()+.5*horizon);
         if(!paint(lo,hi,reach,.2,base))return false;
+        const bool moving_ped = time_atten_active && query.obstacle_velocities[k].squaredNorm() > 1e-12;
         for(int j=0;j<samples;++j) {
             const double t=horizon*j/(samples-1);
             const V shift=query.obstacle_velocities[k]*t;
-            if(!paint(lo+shift,hi+shift,tube_radius,std::exp(-t/decay_time),tube))return false;
+            if(!paint(lo+shift,hi+shift,tube_radius,std::exp(-t/decay_time),tube,moving_ped,t))return false;
         }
         for(size_t i=0;i<heat.size();++i)
             heat[i]=std::max(heat[i],pedestrian_weight*std::min(2.f,base[i]+tube[i]));
@@ -233,6 +248,9 @@ Astar::RecoveryResult Astar::evaluateGlobalReference(const GlobalReferenceQuery&
        std::any_of(q.obstacles.begin(),q.obstacles.end(),[](const Poly& p){return !validRecoveryPolygon(p);}) ||
        !std::isfinite(q.pedestrian_weight) || q.pedestrian_weight<0. ||
        (q.sando_heatmap && (!std::isfinite(q.sando_pedestrian_heat_weight) || q.sando_pedestrian_heat_weight<0.)) ||
+       (q.sando_heatmap && q.sando_time_attenuation_enable &&
+        (!std::isfinite(q.sando_time_attenuation_v_ref) || q.sando_time_attenuation_v_ref<=0. ||
+         !std::isfinite(q.sando_time_attenuation_sigma_t) || q.sando_time_attenuation_sigma_t<=0.)) ||
        ((has_forecast || has_heat_forecast) && (q.obstacle_velocities.size()!=q.obstacles.size() ||
         (has_forecast && (!std::isfinite(q.reference_speed) || q.reference_speed<=0.)) ||
         !std::isfinite(q.prediction_horizon) || q.prediction_horizon<=0. ||
@@ -271,7 +289,9 @@ Astar::RecoveryResult Astar::evaluateGlobalReference(const GlobalReferenceQuery&
     }
     CorridorDistanceField field;
     if(q.sando_heatmap) {
+        const auto heat_started=std::chrono::steady_clock::now();
         if(!buildSandoHeatmap(q,deadline,heat))return finish(RecoveryStatus::TIMEOUT);
+        result.profile.heatmap_seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-heat_started).count();
         heatmap_complete=true;
     } else if(w_clearance_>0 && !field.build(geometry.origin,geometry.resolution,geometry.size,geometry.blocked)) {
         return finish(RecoveryStatus::NO_PATH);
@@ -279,12 +299,26 @@ Astar::RecoveryResult Astar::evaluateGlobalReference(const GlobalReferenceQuery&
     if(!geometry.edge(start,start,0.))return finish(geometry.expired()?RecoveryStatus::TIMEOUT:RecoveryStatus::NO_PATH);
 
     struct State {Eigen::Vector2i key;V position;double g,length;int parent;};
-    struct Open {double f;int state;bool goal;bool operator<(const Open& b)const{return f>b.f;}};
+    struct Open {
+        double f,h;
+        int x,y;
+        bool goal;
+        int state;
+        bool operator<(const Open& b) const {
+            if(f!=b.f) return f>b.f;
+            if(h!=b.h) return h>b.h;
+            if(x!=b.x) return x>b.x;
+            if(y!=b.y) return y>b.y;
+            if(goal!=b.goal) return !goal;
+            return state>b.state;
+        }
+    };
     std::vector<State> states;states.reserve(std::min(allocate_num_,100000));
     std::unordered_map<Eigen::Vector2i,int,matrix_hash<Eigen::Vector2i>> indices;
     std::priority_queue<Open> open;
+    const double start_h=(goal-start).norm();
     states.push_back({{0,0},start,0.,0.,-1});indices.emplace(states[0].key,0);
-    open.push({(goal-start).norm(),0,false});
+    open.push({start_h,start_h,0,0,false,0});
     const auto& point_shape=geometry.shape(0.);
     auto edge_cost=[&](const State& from,const V& b,double length) {
         ++result.profile.soft_calls;const auto start=std::chrono::steady_clock::now();
@@ -344,7 +378,7 @@ Astar::RecoveryResult Astar::evaluateGlobalReference(const GlobalReferenceQuery&
         if(goal_length<=1.5*resolution_ && transition(current,goal)) {
             if((!predict && !q.sando_heatmap) || goal_length==0.) {reached=top.state;break;}
             const double cost=current.g+edge_cost(current,goal,goal_length);
-            if(std::isfinite(cost))open.push({cost,top.state,true});
+            if(std::isfinite(cost))open.push({cost,0.,current.key.x(),current.key.y(),true,top.state});
         }
         for(int direction=0;direction<8;++direction) {
             static const std::array<Eigen::Vector2i,8> offsets{{{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1},{0,-1},{1,-1}}};
@@ -365,7 +399,8 @@ Astar::RecoveryResult Astar::evaluateGlobalReference(const GlobalReferenceQuery&
             states.push_back({key,p,cost,current.length+length,top.state});
             if(known==indices.end())indices.emplace(key,index);
             else known->second=index;
-            open.push({cost+(goal-p).norm(),index,false});
+            const double h=(goal-p).norm();
+            open.push({cost+h,h,key.x(),key.y(),false,index});
         }
     }
     if(geometry.expired())return finish(RecoveryStatus::TIMEOUT);
@@ -377,5 +412,105 @@ Astar::RecoveryResult Astar::evaluateGlobalReference(const GlobalReferenceQuery&
     else detour.back()=goal;
     result.path=std::move(detour);
     return finish(RecoveryStatus::FOUND);
+}
+
+bool Astar::evaluatePolylinesOnSnapshot(
+    const GlobalReferenceQuery& q,
+    const std::vector<Eigen::Vector2d>& old_path,
+    const std::vector<Eigen::Vector2d>& new_path,
+    PolylineEvaluation& old_eval,
+    PolylineEvaluation& new_eval) {
+    old_eval = PolylineEvaluation();
+    new_eval = PolylineEvaluation();
+    if (!q.grid.origin.allFinite() || !std::isfinite(q.grid.resolution) || q.grid.resolution < .01 ||
+        q.grid.width <= 0 || q.grid.height <= 0 ||
+        q.grid.blocked.size() != size_t(q.grid.width) * q.grid.height)
+        return false;
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    std::vector<float> heat;
+    if (q.sando_heatmap) {
+        if (!buildSandoHeatmap(q, deadline, heat)) return false;
+    } else {
+        heat.assign(q.grid.blocked.size(), 0.f);
+    }
+
+    GlobalGeometry geometry;
+    geometry.local = {V::Zero()};
+    geometry.obstacles = q.obstacles;
+    geometry.deadline = deadline;
+    geometry.margin = q.clearance + q.resolution;
+    geometry.origin = q.grid.origin;
+    geometry.resolution = q.grid.resolution;
+    geometry.size = Eigen::Vector2i(q.grid.width, q.grid.height);
+    geometry.blocked = q.grid.blocked;
+    geometry.occupancy_prefix.assign((geometry.size.x() + 1) * (geometry.size.y() + 1), 0);
+    for (int y = 0; y < geometry.size.y(); ++y) {
+        int row = 0;
+        const int stride = geometry.size.x() + 1;
+        for (int x = 0; x < geometry.size.x(); ++x) {
+            row += geometry.blocked[y * geometry.size.x() + x] != 0;
+            geometry.occupancy_prefix[(y + 1) * stride + x + 1] =
+                geometry.occupancy_prefix[y * stride + x + 1] + row;
+        }
+    }
+    const auto& point_shape = geometry.shape(0.);
+
+    auto eval_one = [&](const std::vector<V>& path, PolylineEvaluation& out) {
+        if (path.size() < 2) {
+            out.valid = false;
+            out.feasible = false;
+            out.infeasible_reason = "EMPTY";
+            return;
+        }
+        out.valid = true;
+        out.feasible = true;
+        out.infeasible_reason = "OK";
+        constexpr double kSubStep = 0.02;  // Discretization-invariant arc-length quadrature
+        bool first_nonzero_seg = true;
+        for (size_t i = 0; i + 1 < path.size(); ++i) {
+            const V& a = path[i];
+            const V& b = path[i + 1];
+            const double seg_len = (b - a).norm();
+            if (!std::isfinite(seg_len) || seg_len < 1e-9) continue;
+
+            if (out.feasible) {
+                if (!geometry.obstacleFree(point_shape, a, b)) {
+                    out.feasible = false;
+                    out.infeasible_reason = "PED_BOX_BLOCKED";
+                } else if (!geometry.edge(a, b, 0.)) {
+                    out.feasible = false;
+                    out.infeasible_reason = "STATIC_BLOCKED";
+                }
+            }
+
+            const int n_sub = std::max(1, static_cast<int>(std::ceil(seg_len / kSubStep)));
+            const double ds = seg_len / n_sub;
+            double seg_heat = 0.;
+            for (int m = 0; m < n_sub; ++m) {
+                const V mid = a + ((double(m) + 0.5) / n_sub) * (b - a);
+                const Eigen::Vector2i idx = ((mid - geometry.origin) / geometry.resolution).array().floor().cast<int>();
+                double hval = 0.;
+                if (idx.x() >= 0 && idx.x() < geometry.size.x() &&
+                    idx.y() >= 0 && idx.y() < geometry.size.y()) {
+                    hval = heat[idx.y() * geometry.size.x() + idx.x()];
+                }
+                // Matches A* edge cost: ds + 10 * res * heat per step of length res => 10 * heat * ds
+                seg_heat += 10.0 * hval * ds;
+            }
+            out.length_cost += seg_len;
+            out.heat_cost += seg_heat;
+            if (first_nonzero_seg) {
+                out.connector_length = seg_len;
+                out.connector_heat = seg_heat;
+                first_nonzero_seg = false;
+            }
+        }
+        out.total_cost = out.length_cost + out.heat_cost;
+    };
+
+    eval_one(old_path, old_eval);
+    eval_one(new_path, new_eval);
+    return old_eval.valid && new_eval.valid;
 }
 }

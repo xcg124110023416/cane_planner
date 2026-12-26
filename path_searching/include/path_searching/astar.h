@@ -136,7 +136,7 @@ namespace cane_planner
     const std::vector<Eigen::Vector2d>* recovery_polygon_ = nullptr; // query-scoped, never map state
     std::chrono::steady_clock::time_point recovery_deadline_;
     struct SearchProfile {
-      double hard_seconds=0.,soft_seconds=0.,grid_seconds=0.;
+      double hard_seconds=0.,soft_seconds=0.,grid_seconds=0.,heatmap_seconds=0.;
       size_t hard_calls=0,soft_calls=0,grid_calls=0,expanded=0,soft_skipped=0;
     };
     SearchProfile recovery_profile_;
@@ -200,6 +200,9 @@ namespace cane_planner
       double pedestrian_weight=0., reference_speed=0., prediction_horizon=0.;
       bool sando_heatmap=false;
       double sando_pedestrian_heat_weight=1.;
+      bool sando_time_attenuation_enable=false;
+      double sando_time_attenuation_v_ref=1.4;
+      double sando_time_attenuation_sigma_t=0.8;
       bool capture_heatmap=false;
       double resolution=.1, clearance=.002, weight=0., sigma=.8;
       int allocate_num=0;
@@ -209,6 +212,22 @@ namespace cane_planner
         const CollisionDetection::ObservationWindow* observation = nullptr) const;
     static RecoveryResult evaluateGlobalReference(const GlobalReferenceQuery&,
         std::chrono::steady_clock::time_point deadline);
+    struct PolylineEvaluation {
+      bool valid = false;
+      bool feasible = false;
+      std::string infeasible_reason = "UNCHECKED";
+      double length_cost = 0.;
+      double heat_cost = 0.;
+      double total_cost = 0.;
+      double connector_length = 0.;
+      double connector_heat = 0.;
+    };
+    static bool evaluatePolylinesOnSnapshot(
+        const GlobalReferenceQuery& query,
+        const std::vector<Eigen::Vector2d>& old_path,
+        const std::vector<Eigen::Vector2d>& new_path,
+        PolylineEvaluation& old_eval,
+        PolylineEvaluation& new_eval);
     // Spatial guidance only: the caller must check the resulting timed trajectory.
     // Full selected-map search from actual CoM to exact goal, with an optional current hull.
     RecoveryResult searchGlobalReference(const Eigen::Vector2d& start, const Eigen::Vector2d& goal,

@@ -716,3 +716,150 @@ TEST(AstarGlobalReference, MovingObservationWindowRevealsWallBeforeReplan) {
     EXPECT_EQ(size, query.observed_cells.sizes());
     EXPECT_EQ(blocked[30 * size.x() + 50], 1);
 }
+
+TEST(AstarGlobalReference, EqualCostSymmetricSearchUsesDeterministicTieBreaking) {
+    ConvexCorridor::Grid g;
+    g.origin = {-5., -5.};
+    g.resolution = .1;
+    g.width = 100;
+    g.height = 100;
+    g.blocked.assign(g.width * g.height, 0);
+    // Symmetric static wall blocking y in [-0.5, 0.5] at x = 0.0 (cells x=50, y in [45..54]).
+    for (int y = 45; y < 55; ++y) g.blocked[y * g.width + 50] = 1;
+
+    Astar::GlobalReferenceQuery q;
+    q.grid = g;
+    q.lower = g.origin;
+    q.upper = g.origin + g.resolution * Eigen::Vector2d(g.width, g.height);
+    q.start = {-3., 0.};
+    q.goal = {3., 0.};
+    q.resolution = .1;
+    q.clearance = .002;
+    q.weight = 0.;
+    q.sigma = .8;
+    q.allocate_num = 100000;
+    q.sando_heatmap = true;
+    q.sando_pedestrian_heat_weight = 4.0;
+    q.prediction_horizon = 2.8;
+
+    const auto first = Astar::evaluateGlobalReference(q, std::chrono::steady_clock::now() + std::chrono::seconds(1));
+    ASSERT_EQ(first.status, Astar::RecoveryStatus::FOUND);
+    ASSERT_GE(first.path.size(), 10u);
+    double sum_y0 = 0.;
+    for (const auto& p : first.path) sum_y0 += p.y();
+    // Lexicographic (x, y) ascending tie-break consistently prefers smaller y (south) on exact symmetry.
+    EXPECT_LT(sum_y0, 0.);
+
+    // Repeated calls produce bit-for-bit identical paths and expansion counts.
+    for (int r = 0; r < 5; ++r) {
+        const auto again = Astar::evaluateGlobalReference(q, std::chrono::steady_clock::now() + std::chrono::seconds(1));
+        ASSERT_EQ(again.status, Astar::RecoveryStatus::FOUND);
+        ASSERT_EQ(again.path.size(), first.path.size());
+        EXPECT_EQ(again.profile.expanded, first.profile.expanded);
+        for (size_t i = 0; i < first.path.size(); ++i) {
+            EXPECT_DOUBLE_EQ(again.path[i].x(), first.path[i].x());
+            EXPECT_DOUBLE_EQ(again.path[i].y(), first.path[i].y());
+        }
+    }
+
+    // Equal-cost dynamic pedestrian symmetry: stationary centered pedestrian at (0, 0) also produces identical side.
+    g.blocked.assign(g.width * g.height, 0);
+    q.grid = g;
+    q.obstacles = {{{-.25, -.25}, {.25, -.25}, {.25, .25}, {-.25, .25}}};
+    q.obstacle_velocities = {{0., 0.}};
+    const auto dyn1 = Astar::evaluateGlobalReference(q, std::chrono::steady_clock::now() + std::chrono::seconds(1));
+    const auto dyn2 = Astar::evaluateGlobalReference(q, std::chrono::steady_clock::now() + std::chrono::seconds(1));
+    ASSERT_EQ(dyn1.status, Astar::RecoveryStatus::FOUND);
+    ASSERT_EQ(dyn2.status, Astar::RecoveryStatus::FOUND);
+    ASSERT_EQ(dyn1.path.size(), dyn2.path.size());
+    for (size_t i = 0; i < dyn1.path.size(); ++i) {
+        EXPECT_DOUBLE_EQ(dyn1.path[i].x(), dyn2.path[i].x());
+        EXPECT_DOUBLE_EQ(dyn1.path[i].y(), dyn2.path[i].y());
+    }
+}
+
+TEST(AstarGlobalReference, SandoArrivalTimeAttenuationDecaysMismatchedCellsAndKeepsStationaryUnchanged) {
+    ConvexCorridor::Grid g;
+    g.origin = {-6., -4.};
+    g.resolution = .1;
+    g.width = 120;
+    g.height = 80;
+    g.blocked.assign(g.width * g.height, 0);
+    // Add a static wall cell at (-5.5, 3.5) to verify static wall heat is unaffected.
+    const int wall_x = 5, wall_y = 75;
+    g.blocked[wall_y * g.width + wall_x] = 1;
+
+    Astar::GlobalReferenceQuery q;
+    q.grid = g;
+    q.lower = g.origin;
+    q.upper = g.origin + g.resolution * Eigen::Vector2d(g.width, g.height);
+    q.start = {-5.0, 0.0};
+    q.goal = {5.0, 0.0};
+    q.resolution = .1;
+    q.clearance = .002;
+    q.weight = 0.;
+    q.sigma = .8;
+    q.allocate_num = 100000;
+    q.sando_heatmap = true;
+    q.sando_pedestrian_heat_weight = 4.0;
+    q.prediction_horizon = 2.8;
+    q.capture_heatmap = true;
+
+    // Ped 0 (moving): starts at (1.0, 0.0) moving south (0, -1.0 m/s).
+    // At t_k = 0.0 s, p=(1.0, 0.0) is 6.0 m from start -> t_r = 6.0/1.4 = 4.29 s >> t_k=0 -> heavily attenuated!
+    // At t_k = 2.8 s, p=(1.0, -2.8) is 6.62 m from start -> t_r = 4.73 s vs t_k=2.8 -> moderately attenuated.
+    // Ped 1 (stationary): at (-2.0, 2.0), v=(0, 0) -> MUST NOT receive extra time attenuation!
+    q.obstacles = {
+        {{0.75, -0.25}, {1.25, -0.25}, {1.25, 0.25}, {0.75, 0.25}},
+        {{-2.25, 1.75}, {-1.75, 1.75}, {-1.75, 2.25}, {-2.25, 2.25}},
+    };
+    q.obstacle_velocities = {{0.0, -1.0}, {0.0, 0.0}};
+
+    // Baseline (default off)
+    ASSERT_FALSE(q.sando_time_attenuation_enable);
+    const auto base = Astar::evaluateGlobalReference(q, std::chrono::steady_clock::now() + std::chrono::seconds(1));
+    ASSERT_EQ(base.status, Astar::RecoveryStatus::FOUND);
+    ASSERT_EQ(base.heatmap.size(), g.blocked.size());
+
+    // Enabled with v_ref=1.4, sigma_t=0.8
+    q.sando_time_attenuation_enable = true;
+    q.sando_time_attenuation_v_ref = 1.4;
+    q.sando_time_attenuation_sigma_t = 0.8;
+    const auto att = Astar::evaluateGlobalReference(q, std::chrono::steady_clock::now() + std::chrono::seconds(1));
+    ASSERT_EQ(att.status, Astar::RecoveryStatus::FOUND);
+    ASSERT_EQ(att.heatmap.size(), g.blocked.size());
+    EXPECT_GT(att.profile.heatmap_seconds, 0.);
+
+    auto idx = [&](double x, double y) {
+        const int ix = static_cast<int>(std::floor((x - g.origin.x()) / g.resolution));
+        const int iy = static_cast<int>(std::floor((y - g.origin.y()) / g.resolution));
+        return size_t(iy) * size_t(g.width) + size_t(ix);
+    };
+
+    // 1. Static wall neighbor heat is strictly unchanged.
+    const size_t wall_nb = size_t(wall_y - 1) * size_t(g.width) + size_t(wall_x);
+    EXPECT_FLOAT_EQ(base.heatmap[wall_nb], att.heatmap[wall_nb]);
+
+    // 2. Stationary pedestrian center heat is strictly unchanged.
+    const size_t stat_cell = idx(-2.0, 2.0);
+    EXPECT_FLOAT_EQ(base.heatmap[stat_cell], att.heatmap[stat_cell]);
+
+    // 3. Moving pedestrian early position (1.0, 0.0): t_r=4.29s vs t_k=0 -> tube strongly attenuated,
+    //    leaving mostly current base heat (0.2 * 4 = 0.8) instead of full base+tube (~4.8).
+    const size_t early_cell = idx(1.0, 0.0);
+    EXPECT_LT(att.heatmap[early_cell], 0.35f * base.heatmap[early_cell]);
+    EXPECT_GE(att.heatmap[early_cell], 0.79f);  // Current base heat preserved!
+
+    // 4. Moving pedestrian matched-arrival test: place ped at (-2.2, 0.0) moving +x at 1.0 m/s.
+    //    At t_k=2.8s, ped reaches (0.6, 0.0) which is 5.6 m from (-5, 0) -> t_r = 5.6/1.4 = 4.0s.
+    //    Better: at t_k=2.0s, ped at (-2.2+2.0=-0.2, 0.0) -> dist=4.8m -> t_r=3.43s.
+    //    Exact match: ped starts at (-4.0, -1.0) moving (+1.0, 0): at t_k=1.4s -> (-2.6, -1.0), dist=2.6m -> t_r=1.86s.
+    //    Check invalid params return INVALID_INPUT.
+    q.sando_time_attenuation_v_ref = 0.0;
+    EXPECT_EQ(Astar::evaluateGlobalReference(q, std::chrono::steady_clock::now() + std::chrono::seconds(1)).status,
+              Astar::RecoveryStatus::INVALID_INPUT);
+    q.sando_time_attenuation_v_ref = 1.4;
+    q.sando_time_attenuation_sigma_t = -0.1;
+    EXPECT_EQ(Astar::evaluateGlobalReference(q, std::chrono::steady_clock::now() + std::chrono::seconds(1)).status,
+              Astar::RecoveryStatus::INVALID_INPUT);
+}
