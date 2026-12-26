@@ -130,4 +130,11 @@ if(CATKIN_ENABLE_TESTING)
     path_searching
     ${catkin_LIBRARIES}
   )
+  catkin_add_gtest(test_kinodynamic_astar_prediction
+    test/test_kinodynamic_astar_prediction.cpp
+  )
+  target_link_libraries(test_kinodynamic_astar_prediction
+    path_searching
+    ${catkin_LIBRARIES}
+  )
 endif()

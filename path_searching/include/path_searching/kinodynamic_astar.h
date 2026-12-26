@@ -34,13 +34,15 @@ namespace cane_planner
   {
   public:
     /* -------------------- */
-    // node's index(from px,py)
+    // node's index(from px,py,leg) and optional 4D spacetime index (px,py,leg,t_idx)
     Eigen::Vector3i index;
+    Eigen::Vector4i index_4d;
     
     // lfpc iter param
     Eigen::Vector3d com_pos;
     //  iter_state variable: vx0，vy0,theta
     double time_update_once;
+    double elapsed_time;
     Eigen::Matrix<double, 6, 1> state;
     Eigen::Vector3d input;
 
@@ -57,6 +59,13 @@ namespace cane_planner
     /* -------------------- */
     KdNode()
     {
+      index = Eigen::Vector3i::Zero();
+      index_4d = Eigen::Vector4i::Zero();
+      time_update_once = 0.0;
+      elapsed_time = 0.0;
+      step_num = 0;
+      g_score = 0.0;
+      f_score = 0.0;
       parent = NULL;
       kdnode_state = NOT_EXPAND;
     }
@@ -82,6 +91,9 @@ namespace cane_planner
       
       // data_3d_ 现在用于存储 [x_idx, y_idx, leg_idx] 的完整状态
       std::unordered_map<Eigen::Vector3i, KdNodePtr, matrix_hash<Eigen::Vector3i>> data_3d_;
+
+      // data_4d_ 用于动态预测模式下的 [x_idx, y_idx, leg_idx, time_idx] 状态去重
+      std::unordered_map<Eigen::Vector4i, KdNodePtr, matrix_hash<Eigen::Vector4i>> data_4d_;
 
   public:
       KdNodeHashTable() {}
@@ -121,15 +133,27 @@ namespace cane_planner
           return iter == data_3d_.end() ? NULL : iter->second;
       }
 
+      // --- 4D 接口 (用于时间同步动态搜索) ---
+      void insert(Eigen::Vector4i idx, KdNodePtr KdNode) {
+          data_4d_.insert(std::make_pair(idx, KdNode));
+      }
+
+      KdNodePtr find(Eigen::Vector4i idx) {
+          auto iter = data_4d_.find(idx);
+          return iter == data_4d_.end() ? NULL : iter->second;
+      }
+
       void clear() {
           data_2d_.clear();
           data_3d_.clear();
+          data_4d_.clear();
       }
   };
 
   class KinodynamicAstar
   {
   private:
+    friend class KinodynamicAstarTestAccess;
     /* ---------- main data structure----------  */
     vector<KdNodePtr> path_node_pool_;
     int use_node_num_, iter_num_;
@@ -145,7 +169,13 @@ namespace cane_planner
     double horizon_;
     double resolution_, inv_resolution_;
     double max_al_, max_aw_, max_api_;
+    bool fixed_gait_ = false;
     double weight_dyn_obs_, weight_steering_, predHorizon_, ts_, distThreshDynamic_;
+    double current_pedestrian_margin_, robot_radius_, goal_tol_;
+    bool dynamic_risk_enable_, current_pedestrian_occupancy_enable_;
+    bool pedestrian_prediction_enable_ = false;
+    double pedestrian_prediction_horizon_ = 2.8;
+    double pedestrian_max_age_ = 0.5;
     double tsSample_;
     Eigen::Vector2d origin_, map_size_2d_;
     ros::Publisher kin_SamplePath_pub_;
@@ -154,6 +184,13 @@ namespace cane_planner
     std::vector<Eigen::Vector3d> dynObstaclesPos_;   // 动态障碍物当前位置
     std::vector<Eigen::Vector3d> dynObstaclesVel_;   // 动态障碍物速度
     std::vector<Eigen::Vector3d> dynObstaclesSize_;  // 动态障碍物尺寸
+    double dyn_obs_age_sec_ = 0.0;
+    double plan_latency_comp_sec_ = 0.0;
+    bool dyn_obs_valid_ = true;
+    bool dyn_obs_required_ = false;
+    int last_search_status_ = 0;
+    int last_use_node_num_ = 0;
+    int last_iter_num_ = 0;
 
     CollisionDetection::Ptr collision_;
     LFPC::Ptr lfpc_model_;
@@ -188,6 +225,10 @@ namespace cane_planner
     void stateTransit(Eigen::Vector3d &state1, Eigen::Vector3d &state2,
                       Eigen::Vector3d input, int n);
 
+    bool currentPedestrianFree(const Eigen::Vector2d& point) const;
+    int timeToIndex(double elapsed_time) const;
+    bool reachesGoal(const KdNodePtr cur_node, const Eigen::Vector3d& end_pos) const;
+
   public:
     KinodynamicAstar(){};
     ~KinodynamicAstar();
@@ -199,12 +240,26 @@ namespace cane_planner
       NEAR_END = 3
     };
 
+    enum SearchStatus
+    {
+      STATUS_NONE = 0,
+      STATUS_REACH_END = 1,
+      STATUS_HORIZON = 2,
+      STATUS_OPEN_SET_EMPTY = 3,
+      STATUS_OUT_OF_MEMORY = 4,
+      STATUS_INVALID_DYNAMIC_OBS = 5
+    };
+
     /* main API */
     bool search(Eigen::Vector3d start_pos, Eigen::Vector3d start_state,
-               Eigen::Vector3d end_pos);
+               Eigen::Vector3d end_pos, char fixed_next_support_leg = 0,
+               int start_step_num = 0);
     std::vector<Eigen::Vector3d> getPath();
     std::vector<Eigen::Vector3d> getComPos();
     std::vector<Eigen::Vector3d> getFeetPos();
+    std::vector<Eigen::Vector3d> getControlSequence() const;
+    char getFirstSupportLeg() const;
+    void setGoalTolerance(double tol);
     int getSamples(double& ts, vector<Eigen::Vector3d>& point_set,
                                   vector<Eigen::Vector3d>& start_end_derivatives);
 
@@ -220,6 +275,21 @@ namespace cane_planner
     void setDynamicObstacles(const std::vector<Eigen::Vector3d>& pos,
                              const std::vector<Eigen::Vector3d>& vel,
                              const std::vector<Eigen::Vector3d>& size);
+    void setDynamicObstacleTiming(double obs_age_sec, bool obs_valid,
+                                  bool obs_required = false,
+                                  double plan_latency_comp_sec = 0.0);
+    void setPedestrianPredictionConfig(bool enable, double horizon_sec, double max_age_sec = 0.5);
+    bool pedestrianPredictionEnabled() const { return pedestrian_prediction_enable_; }
+    double pedestrianPredictionHorizon() const { return pedestrian_prediction_horizon_; }
+    double pedestrianMaxAge() const { return pedestrian_max_age_; }
+    bool isDynamicObservationValid() const;
+    bool predictedPedestrianFree(const Eigen::Vector2d& point, double dt_from_obs) const;
+    bool validateFirstStepAtExecution(double exec_obs_age_sec) const;
+    SearchStatus getLastSearchStatus() const { return static_cast<SearchStatus>(last_search_status_); }
+    const char* getLastSearchStatusName() const;
+    int getLastUsedNodeNum() const { return last_use_node_num_; }
+    int getLastIterNum() const { return last_iter_num_; }
+    std::vector<double> getNodeElapsedTimes() const;
 
     void publishKinodynamicAstarPath(const vector<Eigen::Vector3d>& path);
 

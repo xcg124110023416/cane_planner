@@ -15,60 +15,65 @@ namespace cane_planner
     }
 
     bool KinodynamicAstar::search(Eigen::Vector3d start_pos, Eigen::Vector3d start_state,
-                                  Eigen::Vector3d end_pos)
+                                  Eigen::Vector3d end_pos, char fixed_next_support_leg,
+                                  int start_step_num)
     {
-        // // [诊断] 检查起点是否在障碍物中
-        // if (!collision_->isTraversable(start_pos(0), start_pos(1)))
-        // {
-        //     std::cout << "\033[1;31m[Kin-Astar] ERROR: 规划起点 " << start_pos.transpose() 
-        //               << " 处于障碍物中或不可通行区域！(isTraversable return false)\033[0m" << std::endl;
-        // }
-
         /* ---------- initialize --------*/
-        // Bidirectional Attempt: Add both Left and Right support legs to OpenSet
-        
-        // 1. Left Leg Support Node
-        KdNodePtr node_left = path_node_pool_[0];
-        node_left->parent = NULL;
-        node_left->iter_state = start_state;
-        node_left->support_feet = LEFT_LEG;
-        
-        node_left->support_pos << start_pos(0), start_pos(1);
         start_pos(2) = 0.0;
-        node_left->com_pos << start_pos;
-        node_left->index.head<2>() = stateToIndex(start_pos); // 取前两个分量赋值
-        // 将第三维设为支撑腿 ID
-        node_left->index(2) = (int)node_left->support_feet; 
-        node_left->g_score = 0.0;
-        node_left->step_num = 0;
-        node_left->f_score = lambda_heu_ * getDiagHeu(start_pos, end_pos);
-        node_left->kdnode_state = IN_OPEN_SET;
-        
-        open_set_.push(node_left);
-        expanded_nodes_.insert(node_left->index, node_left);
+        use_node_num_ = 0;
+        last_search_status_ = STATUS_NONE;
+        last_use_node_num_ = 0;
+        last_iter_num_ = 0;
 
-        // 2. Right Leg Support Node
-        KdNodePtr node_right = path_node_pool_[1];
-        node_right->parent = NULL;
-        node_right->iter_state = start_state;
-        node_right->support_feet = RIGHT_LEG;
-        
-        node_right->support_pos << start_pos(0), start_pos(1);
-        node_right->com_pos << start_pos;
-        node_right->index.head<2>() = stateToIndex(start_pos); // 取前两个分量赋值
-        // 将第三维设为支撑腿 ID
-        node_right->index(2) = (int)node_right->support_feet;
-        node_right->g_score = 0.0;
-        node_right->step_num = 0;
-        node_right->f_score = lambda_heu_ * getDiagHeu(start_pos, end_pos);
-        node_right->kdnode_state = IN_OPEN_SET;
-        
-        open_set_.push(node_right);
-        // 两只脚都能作为起点出发
-        expanded_nodes_.insert(node_right->index, node_right); 
-        // Note: We don't insert node_right into expanded_nodes_ because it has the same index.
-        
-        use_node_num_ = 2; // Used 2 nodes
+        if (pedestrian_prediction_enable_ && !isDynamicObservationValid())
+        {
+            last_search_status_ = STATUS_INVALID_DYNAMIC_OBS;
+            ROS_WARN_THROTTLE(1.0,
+                              "[Kin-Astar] Pedestrian prediction rejected invalid/stale observation "
+                              "(valid=%d age=%.3fs max_age=%.3fs pos=%zu vel=%zu size=%zu).",
+                              dyn_obs_valid_ ? 1 : 0, dyn_obs_age_sec_, pedestrian_max_age_,
+                              dynObstaclesPos_.size(), dynObstaclesVel_.size(), dynObstaclesSize_.size());
+            return false;
+        }
+
+        auto push_root = [&](char prev_support_leg) {
+            KdNodePtr root = path_node_pool_[use_node_num_++];
+            root->parent = NULL;
+            root->iter_state = start_state;
+            root->support_feet = prev_support_leg;
+            root->support_pos << start_pos(0), start_pos(1);
+            root->com_pos << start_pos;
+            root->com_path.clear();
+            root->input = Eigen::Vector3d::Zero();
+            root->time_update_once = 0.0;
+            root->elapsed_time = 0.0;
+            root->index.head<2>() = stateToIndex(start_pos);
+            root->index(2) = static_cast<int>(root->support_feet);
+            root->index_4d << root->index(0), root->index(1), root->index(2), timeToIndex(0.0);
+            root->g_score = 0.0;
+            root->step_num = start_step_num;
+            root->f_score = lambda_heu_ * getDiagHeu(start_pos, end_pos);
+            root->kdnode_state = IN_OPEN_SET;
+            open_set_.push(root);
+            if (pedestrian_prediction_enable_)
+                expanded_nodes_.insert(root->index_4d, root);
+            else
+                expanded_nodes_.insert(root->index, root);
+        };
+
+        if (fixed_next_support_leg == LEFT_LEG || fixed_next_support_leg == RIGHT_LEG)
+        {
+            // LFPC::reset flips cur_support_leg, so pass the opposite leg to keep
+            // the upcoming step on fixed_next_support_leg.
+            const char prev_leg = (fixed_next_support_leg == LEFT_LEG) ? RIGHT_LEG : LEFT_LEG;
+            push_root(prev_leg);
+        }
+        else
+        {
+            // Starting from rest: preserve original bidirectional left/right foot start.
+            push_root(LEFT_LEG);
+            push_root(RIGHT_LEG);
+        }
 
         // end set
         Eigen::Vector2i end_index;
@@ -88,33 +93,38 @@ namespace cane_planner
         // int num_feasible = 0, num_close = 0, num_collision = 0, num_outedf = 0;
         int num_feasible = 0, num_close = 0, num_collision = 0;
 
+        // Build WPG's constant motion-primitive input list once per search.
+        vector<Eigen::Vector3d> inputs;
+        {
+            const double pi_res = 1 / 3.0;
+            Eigen::Vector3d um;
+            // Match the fixed LFPC gait in paired simulations. Legacy WPG
+            // samples three longitudinal offsets and a single lateral offset.
+            const double first_al = fixed_gait_ ? max_al_ : max_al_ - 0.1;
+            for (double al = first_al; al < max_al_ + 1e-3; al += 0.05)
+                for (double api = -max_api_; api < max_api_ + 1e-2; api += max_api_ * pi_res)
+                {
+                    um << al, max_aw_, api;
+                    inputs.push_back(um);
+                }
+        }
+
         /* ---------- search loop ---------- */
         while (!open_set_.empty())
         {
             KdNodePtr cur_node = open_set_.top();
-            // std::cout << "Explore while is " << use_node_num_ << std::endl;
-            // std::cout << "----------------------------" << std::endl;
 
             /* ---------- determine termination ---------- */
-            // bool near_end = abs(cur_node->index(0) - end_index(0)) <= 1 &&
-            //                 abs(cur_node->index(1) - end_index(1)) <= 1;
-            // abs(cur_node->state_variable(2) - end_pos(2)) <= 0.1;
-            // have tourble in here;
-            bool near_end = abs(cur_node->com_pos(0) - end_pos(0)) <= 0.5 &&
-                            abs(cur_node->com_pos(1) - end_pos(1)) <= 0.5;
+            bool near_end = reachesGoal(cur_node, end_pos);
 
             double reach_horizon = (cur_node->com_pos.head(3) - start_pos).norm();
 
             if (near_end)
             {
                 std::cout << "[Kin-Astar]:---------------------- " << use_node_num_ << std::endl;
-                // std::cout << "use node num: " << use_node_num_ << std::endl;
-                // std::cout << "iter num: " << iter_num_ << std::endl;
-                // std::cout << "feasible num: " << num_feasible << std::endl;
-                // std::cout << "close num: " << num_close << std::endl;
-                // std::cout << "collision num: " << num_collision << std::endl;
-                // std::cout << use_node_num_ << "," << iter_num_ << ",";
-
+                last_search_status_ = STATUS_REACH_END;
+                last_use_node_num_ = use_node_num_;
+                last_iter_num_ = iter_num_;
                 terminate_node = cur_node;
                 retrievePath(terminate_node);
                 return true;
@@ -126,12 +136,9 @@ namespace cane_planner
                 if (cur_near_end <= start_end)
                 {
                     std::cout << "[Kin-Astar](horizon):---------------------- " << use_node_num_ << std::endl;
-                    // std::cout << "use node num: " << use_node_num_ << std::endl;
-                    // std::cout << "iter num: " << iter_num_ << std::endl;
-                    // std::cout << "feasible num: " << num_feasible << std::endl;
-                    // std::cout << "close num: " << num_close << std::endl;
-                    // std::cout << "collision num: " << num_collision << std::endl;
-                    // std::cout << use_node_num_ << "," << iter_num_ << ",";
+                    last_search_status_ = STATUS_HORIZON;
+                    last_use_node_num_ = use_node_num_;
+                    last_iter_num_ = iter_num_;
                     terminate_node = cur_node;
                     retrievePath(terminate_node);
                     return true;
@@ -149,20 +156,7 @@ namespace cane_planner
             iter_num_ += 1;
 
             KdNode pur_state;
-            vector<KdNodePtr> tmp_expand_nodes;
-            vector<Eigen::Vector3d> inputs;
             Eigen::Vector3d um;
-
-            /* ---------- param for next gait point ---------- */
-            double al_res = 1 / 2.0, aw_res = 1 / 1.0, pi_res = 1 / 3.0;
-            /* ----------set input list ---------- */
-            for (double al = max_al_ - 0.1; al < max_al_ + 1e-3; al += al_res * 0.1)//可能表示步态点的某个线性参数（如步长）
-                for (double aw = max_aw_ * aw_res; aw < max_aw_ + 1e-3; aw += max_aw_ * aw_res)//可能表示步态点的宽度或横向偏移
-                    for (double api = -max_api_; api < max_api_ + 1e-2; api += max_api_ * pi_res)//可能表示步态点的角度或方向偏移
-                    {
-                        um << al, aw, api;
-                        inputs.push_back(um);
-                    }//使用 1e-3 和 1e-2 作为循环终止条件的偏移量,这样处理可以避免浮点数精度问题导致的循环边界错误
 
             /* ----------Explore the next gait point ---------- */
             // std::cout << "set input list" << std::endl;
@@ -179,15 +173,17 @@ namespace cane_planner
                 pur_state.com_path = lfpc_model_->getStepCOMPath();//由多个COM_pos_组成的容器
                 pur_state.support_feet = lfpc_model_->getSupportFeet(); // 获取新的支撑腿
                 pur_state.support_pos = lfpc_model_->getFootPosition();//得到的是pur_state的support_leg_pos_，即支撑腿位置的轨迹点
-
-                // std::cout << "\ninput:sx,sy,yaw" << um.transpose() << std::endl;
-                // std::cout << "pur_state: " << pur_state.com_pos.transpose() << std::endl;
-                // std::cout << "pur_support_pos" << pur_state.support_pos.transpose() << std::endl;
+                const std::vector<double>& step_times = lfpc_model_->getStepCOMTimes();
+                const double step_duration = !step_times.empty() ? step_times.back() : lfpc_model_->stepDuration();
+                const double next_elapsed_time = cur_node->elapsed_time + step_duration;
 
                 Eigen::Vector3d pro_state = pur_state.com_pos;
                 Eigen::Vector3i pro_id;
                 Eigen::Vector2i pos_id_2d = stateToIndex(pro_state); 
                 pro_id << pos_id_2d(0), pos_id_2d(1), (int)pur_state.support_feet; // 将支撑腿信息也编码到索引中
+                Eigen::Vector4i pro_id_4d = Eigen::Vector4i::Zero();
+                if (pedestrian_prediction_enable_)
+                    pro_id_4d << pro_id(0), pro_id(1), pro_id(2), timeToIndex(next_elapsed_time);
 
                 // check if in feasible space
                 if (pur_state.support_pos(0) <= origin_(0) || pur_state.support_pos(0) >= map_size_2d_(0) || pur_state.support_pos(1) <= origin_(1) || pur_state.support_pos(1) >= map_size_2d_(1))
@@ -198,7 +194,9 @@ namespace cane_planner
                 }
 
                 // Check if in close set
-                KdNodePtr pro_node = expanded_nodes_.find(pro_id);
+                KdNodePtr pro_node = pedestrian_prediction_enable_
+                                         ? expanded_nodes_.find(pro_id_4d)
+                                         : expanded_nodes_.find(pro_id);
                 if (pro_node != NULL && pro_node->kdnode_state == IN_CLOSE_SET)
                 {
                     // std::cout << "in close,num:" << num_close << std::endl;
@@ -247,24 +245,68 @@ namespace cane_planner
                 //     continue;
                 // }
 
-                //动态障碍物势场代价计算
+                // 行人占用硬碰撞约束：
+                // - 预测模式关闭（原始 WPG）：按当前位置检查，不读取行人速度。
+                // - 预测模式开启（WPG-P）：按轨迹各采样点的实际预计到达时间，
+                //   结合观测年龄与匀速预测公式 p_i(t) = p_i(t0) + v_i(t0)*(t - t0)
+                //   执行时间同步碰撞检查（沿用相同人体圆 + 裕量几何模型）。
+                if (pedestrian_prediction_enable_) {
+                    bool ped_free = true;
+                    const double base_time_offset = dyn_obs_age_sec_ + plan_latency_comp_sec_;
+                    if (pur_state.com_path.empty()) {
+                        ped_free = predictedPedestrianFree(
+                            pur_state.com_pos.head(2), base_time_offset + next_elapsed_time);
+                    } else {
+                        const size_t n_samples = pur_state.com_path.size();
+                        for (size_t k = 0; k < n_samples; ++k) {
+                            const double tau_k = (k < step_times.size())
+                                                     ? step_times[k]
+                                                     : step_duration * (static_cast<double>(k + 1) / static_cast<double>(n_samples));
+                            const double pred_dt = base_time_offset + cur_node->elapsed_time + tau_k;
+                            if (!predictedPedestrianFree(pur_state.com_path[k].head(2), pred_dt)) {
+                                ped_free = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (!ped_free) {
+                        num_collision++;
+                        continue;
+                    }
+                } else if (current_pedestrian_occupancy_enable_) {
+                    bool ped_free = true;
+                    if (pur_state.com_path.empty()) {
+                        ped_free = currentPedestrianFree(pur_state.com_pos.head(2));
+                    } else {
+                        for (size_t k = 0; k < pur_state.com_path.size(); ++k) {
+                            if (!currentPedestrianFree(pur_state.com_path[k].head(2))) {
+                                ped_free = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (!ped_free) {
+                        num_collision++;
+                        continue;
+                    }
+                }
+
+                // 原有动态风险场模式保留，默认关闭。
                 double total_dyn_penalty = 0;
                 bool is_collision_person = false;
-                const double hard_threshold = 0.85 * risk_field.getConfig().A_risk;
-
-                for (size_t i = 0; i < dynObstaclesSize_.size(); i++) {
-                    Eigen::Vector2d obs_pos = dynObstaclesPos_[i].head(2);
-                    Eigen::Vector2d obs_vel = dynObstaclesVel_[i].head(2);
-
-                    double risk = risk_field.getIndividualCost(
-                        pur_state.com_pos.head(2), obs_pos, obs_vel);
-                    // 硬约束判断
-                    if (risk > hard_threshold) {
-                        is_collision_person = true;
-                        break; // 直接跳出循环，无需继续计算其他障碍物的风险
+                if (dynamic_risk_enable_) {
+                    const double hard_threshold = 0.85 * risk_field.getConfig().A_risk;
+                    for (size_t i = 0; i < dynObstaclesSize_.size(); i++) {
+                        Eigen::Vector2d obs_pos = dynObstaclesPos_[i].head(2);
+                        Eigen::Vector2d obs_vel = dynObstaclesVel_[i].head(2);
+                        double risk = risk_field.getIndividualCost(
+                            pur_state.com_pos.head(2), obs_pos, obs_vel);
+                        if (risk > hard_threshold) {
+                            is_collision_person = true;
+                            break;
+                        }
+                        total_dyn_penalty += risk;
                     }
-                    // 软代价累加
-                    total_dyn_penalty += risk;
                 }
                 if (is_collision_person) {
                     num_collision++;
@@ -273,7 +315,7 @@ namespace cane_planner
 
                 // 单步移动代价
                 double edge_move_cost = estimateHeuristic(um, pur_state.com_pos, cur_node->com_pos);
-                // 单步动态风险代价
+                // 单步动态风险代价（动态风险场关闭时为 0）
                 double edge_risk_cost = weight_dyn_obs_ * total_dyn_penalty;
 
                 double tmp_g_score = cur_node->g_score + edge_move_cost + edge_risk_cost;
@@ -298,12 +340,14 @@ namespace cane_planner
                     // std::cout << "find new pro_node" << std::endl;
                     pro_node = path_node_pool_[use_node_num_];
                     pro_node->index = pro_id;
+                    pro_node->index_4d = pro_id_4d;
                     pro_node->f_score = tmp_f_score;
                     pro_node->g_score = tmp_g_score;
                     pro_node->parent = cur_node;
                     pro_node->kdnode_state = IN_OPEN_SET;
                     // update  state
-                    pro_node->time_update_once = lfpc_model_->getTimeUpdate();
+                    pro_node->time_update_once = step_duration;
+                    pro_node->elapsed_time = next_elapsed_time;
                     pro_node->input = um;
                     // pro_node->state = lfpc_model_->getState();
                     pro_node->iter_state = lfpc_model_->getNextIterState();
@@ -314,13 +358,19 @@ namespace cane_planner
                     pro_node->com_path = lfpc_model_->getStepCOMPath();
                     // push in set
                     open_set_.push(pro_node);
-                    expanded_nodes_.insert(pro_id, pro_node);
+                    if (pedestrian_prediction_enable_)
+                        expanded_nodes_.insert(pro_id_4d, pro_node);
+                    else
+                        expanded_nodes_.insert(pro_id, pro_node);
                     // add used node num
                     use_node_num_ += 1;
                     // std::cout << "---------------" << std::endl;
                     if (use_node_num_ == allocate_num_)
                     {
                         std::cout << "run out of memory." << std::endl;
+                        last_search_status_ = STATUS_OUT_OF_MEMORY;
+                        last_use_node_num_ = use_node_num_;
+                        last_iter_num_ = iter_num_;
                         return false;
                     }
                 }
@@ -329,7 +379,9 @@ namespace cane_planner
                     if (tmp_g_score < pro_node->g_score)
                     {
                         // std::cout << "update new_node" << std::endl;
-                        pro_node->time_update_once = lfpc_model_->getTimeUpdate();
+                        pro_node->time_update_once = step_duration;
+                        pro_node->elapsed_time = next_elapsed_time;
+                        pro_node->input = um;
                         // pro_node->state = lfpc_model_->getState();
                         pro_node->iter_state = lfpc_model_->getNextIterState();
                         pro_node->com_pos = lfpc_model_->getCOMPos();
@@ -353,6 +405,9 @@ namespace cane_planner
         }
 
         /* ---------- open set empty, no path ---------- */
+        last_search_status_ = STATUS_OPEN_SET_EMPTY;
+        last_use_node_num_ = use_node_num_;
+        last_iter_num_ = iter_num_;
         std::cout << "[Kin-Astar]:---------------------- " << std::endl;
         std::cout << "open set empty, no path!" << std::endl;
         std::cout << "use node num: " << use_node_num_ << std::endl;
@@ -455,6 +510,66 @@ namespace cane_planner
         return path;
     }
 
+    std::vector<Eigen::Vector3d> KinodynamicAstar::getControlSequence() const
+    {
+        std::vector<Eigen::Vector3d> controls;
+        if (path_nodes_.size() <= 1) return controls;
+        controls.reserve(path_nodes_.size() - 1);
+        for (size_t i = 1; i < path_nodes_.size(); ++i)
+        {
+            controls.push_back(path_nodes_[i]->input);
+        }
+        return controls;
+    }
+
+    char KinodynamicAstar::getFirstSupportLeg() const
+    {
+        if (path_nodes_.size() >= 2) return path_nodes_[1]->support_feet;
+        if (!path_nodes_.empty()) return path_nodes_[0]->support_feet;
+        return LEFT_LEG;
+    }
+
+    void KinodynamicAstar::setGoalTolerance(double tol)
+    {
+        if (std::isfinite(tol) && tol > 0.0) goal_tol_ = tol;
+    }
+
+    bool KinodynamicAstar::reachesGoal(const KdNodePtr cur_node,
+                                       const Eigen::Vector3d& end_pos) const
+    {
+        const Eigen::Vector2d goal_2d = end_pos.head<2>();
+        if ((cur_node->com_pos.head<2>() - goal_2d).norm() <= goal_tol_)
+        {
+            return true;
+        }
+        if (cur_node->parent == NULL || cur_node->com_path.empty())
+        {
+            return false;
+        }
+        // Check intermediate CoM segments with a small margin so continuous 20 ms
+        // LFPC execution is guaranteed to sample inside the Euclidean arrival disk.
+        const double seg_tol = std::max(0.0, goal_tol_ - 0.03);
+        Eigen::Vector2d prev = cur_node->parent->com_pos.head<2>();
+        for (const auto& pt3 : cur_node->com_path)
+        {
+            const Eigen::Vector2d pt = pt3.head<2>();
+            const Eigen::Vector2d ab = pt - prev;
+            const double ab2 = ab.squaredNorm();
+            double t = 0.0;
+            if (ab2 > 1e-12)
+            {
+                t = std::max(0.0, std::min(1.0, (goal_2d - prev).dot(ab) / ab2));
+            }
+            const Eigen::Vector2d proj = prev + t * ab;
+            if ((proj - goal_2d).norm() <= seg_tol)
+            {
+                return true;
+            }
+            prev = pt;
+        }
+        return false;
+    }
+
     int KinodynamicAstar::getSamples(double& ts, vector<Eigen::Vector3d>& point_set,
                                   vector<Eigen::Vector3d>& start_end_derivatives)
     {
@@ -555,6 +670,7 @@ namespace cane_planner
         // 分配规划的区域限制
         nh.param("kinastar/horizon", horizon_, -1.0);
         // 人体动力学限制参数
+        nh.param("kinastar/fixed_gait", fixed_gait_, false);
         nh.param("kinastar/max_al", max_al_, -1.0);//步长
         nh.param("kinastar/max_aw", max_aw_, -1.0);//步宽
         nh.param("kinastar/max_theta", max_api_, -1.0);//最大旋转弧度制
@@ -564,6 +680,20 @@ namespace cane_planner
         nh.param("kinastar/pred_horizon", predHorizon_, -3.0);
         nh.param("kinastar/ts", ts_, -0.5);
         nh.param("kinastar/distThresh_Dynamic", distThreshDynamic_, -1.0);
+        nh.param("kinastar/dynamic_risk_enable", dynamic_risk_enable_, false);
+        nh.param("kinastar/current_pedestrian_occupancy_enable", current_pedestrian_occupancy_enable_, true);
+        nh.param("kinastar/current_pedestrian_margin", current_pedestrian_margin_, 0.03);
+        nh.param("kinastar/pedestrian_prediction_enable", pedestrian_prediction_enable_, false);
+        nh.param("kinastar/pedestrian_prediction_horizon", pedestrian_prediction_horizon_, 2.8);
+        if (!std::isfinite(pedestrian_prediction_horizon_)) pedestrian_prediction_horizon_ = 2.8;
+        nh.param("kinastar/pedestrian_max_age", pedestrian_max_age_, 0.5);
+        if (!std::isfinite(pedestrian_max_age_) || pedestrian_max_age_ <= 0.0) pedestrian_max_age_ = 0.5;
+        double default_body_radius = 0.25;
+        nh.param("human_cane/body_radius", default_body_radius, 0.25);
+        nh.param("kinastar/robot_radius", robot_radius_, default_body_radius);
+        if (!std::isfinite(robot_radius_) || robot_radius_ < 0.0) robot_radius_ = 0.25;
+        nh.param("manager/global_wp_arrival_radius", goal_tol_, 0.25);
+        if (!std::isfinite(goal_tol_) || goal_tol_ <= 0.0) goal_tol_ = 0.25;
 
         nh.param("kinastar/ts_sample", tsSample_, -0.1);
 
@@ -624,6 +754,27 @@ namespace cane_planner
         this->lfpc_model_ = col;
     }
 
+    bool KinodynamicAstar::currentPedestrianFree(const Eigen::Vector2d& point) const
+    {
+        if (!point.allFinite()) return false;
+        const size_t count = std::min(dynObstaclesPos_.size(), dynObstaclesSize_.size());
+        const double human_radius = std::max(0.0, robot_radius_) + std::max(0.0, current_pedestrian_margin_);
+        const double human_radius_sq = human_radius * human_radius;
+        for (size_t i = 0; i < count; ++i) {
+            const Eigen::Vector2d center = dynObstaclesPos_[i].head(2);
+            const Eigen::Vector2d raw_size = dynObstaclesSize_[i].head(2).cwiseAbs();
+            if (!center.allFinite()) continue;
+            // DynamicObstacles.size is the full world-axis pedestrian bounding box.
+            Eigen::Vector2d half = Eigen::Vector2d::Constant(0.25);
+            if (raw_size.allFinite() && raw_size.minCoeff() > 1e-3)
+                half = 0.5 * raw_size;
+            // Exact circle (human body + margin) vs AABB (pedestrian footprint) check.
+            const Eigen::Vector2d outside = ((point - center).cwiseAbs() - half).cwiseMax(0.0);
+            if (outside.squaredNorm() <= human_radius_sq) return false;
+        }
+        return true;
+    }
+
     void KinodynamicAstar::setDynamicObstacles(const std::vector<Eigen::Vector3d>& pos,
                                                const std::vector<Eigen::Vector3d>& vel,
                                                const std::vector<Eigen::Vector3d>& size)
@@ -631,6 +782,145 @@ namespace cane_planner
         this->dynObstaclesPos_ = pos;
         this->dynObstaclesVel_ = vel;
         this->dynObstaclesSize_ = size;
+    }
+
+    void KinodynamicAstar::setDynamicObstacleTiming(double obs_age_sec, bool obs_valid,
+                                                    bool obs_required,
+                                                    double plan_latency_comp_sec)
+    {
+        dyn_obs_age_sec_ = obs_age_sec;
+        dyn_obs_valid_ = obs_valid;
+        dyn_obs_required_ = obs_required;
+        plan_latency_comp_sec_ =
+            (std::isfinite(plan_latency_comp_sec) && plan_latency_comp_sec > 0.0)
+                ? plan_latency_comp_sec
+                : 0.0;
+    }
+
+    void KinodynamicAstar::setPedestrianPredictionConfig(bool enable, double horizon_sec, double max_age_sec)
+    {
+        pedestrian_prediction_enable_ = enable;
+        pedestrian_prediction_horizon_ = std::isfinite(horizon_sec) ? horizon_sec : 2.8;
+        pedestrian_max_age_ = (std::isfinite(max_age_sec) && max_age_sec > 0.0) ? max_age_sec : 0.5;
+    }
+
+    int KinodynamicAstar::timeToIndex(double elapsed_time) const
+    {
+        const double step_dt = (lfpc_model_ && lfpc_model_->stepDuration() > 1e-6)
+                                   ? lfpc_model_->stepDuration()
+                                   : 0.35;
+        const double clamped_t = std::max(0.0, elapsed_time);
+        if (pedestrian_prediction_horizon_ >= 0.0)
+        {
+            const int max_dynamic_bucket =
+                static_cast<int>(std::ceil((pedestrian_prediction_horizon_ - 1e-9) / step_dt));
+            if (clamped_t > pedestrian_prediction_horizon_ + 1e-6)
+                return max_dynamic_bucket + 1;
+        }
+        return static_cast<int>(std::lround(clamped_t / step_dt));
+    }
+
+    bool KinodynamicAstar::isDynamicObservationValid() const
+    {
+        if (!dyn_obs_valid_) return false;
+        if (dynObstaclesPos_.size() != dynObstaclesVel_.size() ||
+            dynObstaclesPos_.size() != dynObstaclesSize_.size())
+            return false;
+        if (!std::isfinite(dyn_obs_age_sec_) || dyn_obs_age_sec_ < 0.0 ||
+            dyn_obs_age_sec_ > pedestrian_max_age_ + 1e-9)
+            return false;
+        for (size_t i = 0; i < dynObstaclesPos_.size(); ++i)
+        {
+            if (!dynObstaclesPos_[i].head<2>().allFinite() ||
+                !dynObstaclesVel_[i].head<2>().allFinite() ||
+                !dynObstaclesSize_[i].head<2>().allFinite())
+                return false;
+            if (dynObstaclesVel_[i].head<2>().norm() > 10.0)
+                return false;
+        }
+        return true;
+    }
+
+    bool KinodynamicAstar::predictedPedestrianFree(const Eigen::Vector2d& point, double dt_from_obs) const
+    {
+        if (!point.allFinite() || !std::isfinite(dt_from_obs) || dt_from_obs < 0.0)
+            return false;
+        const size_t count = std::min(dynObstaclesPos_.size(),
+                                      std::min(dynObstaclesVel_.size(), dynObstaclesSize_.size()));
+        const double human_radius = std::max(0.0, robot_radius_) + std::max(0.0, current_pedestrian_margin_);
+        const double human_radius_sq = human_radius * human_radius;
+        for (size_t i = 0; i < count; ++i)
+        {
+            const Eigen::Vector2d pos = dynObstaclesPos_[i].head(2);
+            const Eigen::Vector2d vel = dynObstaclesVel_[i].head(2);
+            const Eigen::Vector2d raw_size = dynObstaclesSize_[i].head(2).cwiseAbs();
+            if (!pos.allFinite() || !vel.allFinite())
+                return false;
+            const double speed = vel.norm();
+            if (speed > 1e-3 && pedestrian_prediction_horizon_ >= 0.0 &&
+                dt_from_obs > pedestrian_prediction_horizon_ + 1e-9)
+            {
+                // Moving pedestrian beyond reliable CV prediction horizon:
+                // avoid ungrounded long-range extrapolation or frozen ghost obstacles.
+                continue;
+            }
+            const Eigen::Vector2d pred_center = (speed > 1e-3) ? (pos + vel * dt_from_obs) : pos;
+            Eigen::Vector2d half = Eigen::Vector2d::Constant(0.25);
+            if (raw_size.allFinite() && raw_size.minCoeff() > 1e-3)
+                half = 0.5 * raw_size;
+            const Eigen::Vector2d outside = ((point - pred_center).cwiseAbs() - half).cwiseMax(0.0);
+            if (outside.squaredNorm() <= human_radius_sq)
+                return false;
+        }
+        return true;
+    }
+
+    bool KinodynamicAstar::validateFirstStepAtExecution(double exec_obs_age_sec) const
+    {
+        if (!pedestrian_prediction_enable_) return true;
+        if (!isDynamicObservationValid()) return false;
+        if (!std::isfinite(exec_obs_age_sec) || exec_obs_age_sec < 0.0 ||
+            exec_obs_age_sec > pedestrian_max_age_ + 1e-9)
+            return false;
+        if (path_nodes_.size() < 2) return false;
+        const KdNodePtr first_step = path_nodes_[1];
+        const double step_dur = (first_step->time_update_once > 1e-6)
+                                    ? first_step->time_update_once
+                                    : (lfpc_model_ ? lfpc_model_->stepDuration() : 0.35);
+        if (first_step->com_path.empty())
+        {
+            return predictedPedestrianFree(first_step->com_pos.head(2), exec_obs_age_sec + step_dur);
+        }
+        const size_t n_samples = first_step->com_path.size();
+        for (size_t k = 0; k < n_samples; ++k)
+        {
+            const double tau_k = step_dur * (static_cast<double>(k + 1) / static_cast<double>(n_samples));
+            if (!predictedPedestrianFree(first_step->com_path[k].head(2), exec_obs_age_sec + tau_k))
+                return false;
+        }
+        return true;
+    }
+
+    const char* KinodynamicAstar::getLastSearchStatusName() const
+    {
+        switch (last_search_status_)
+        {
+            case STATUS_REACH_END: return "REACH_END";
+            case STATUS_HORIZON: return "HORIZON";
+            case STATUS_OPEN_SET_EMPTY: return "OPEN_SET_EMPTY";
+            case STATUS_OUT_OF_MEMORY: return "OUT_OF_MEMORY";
+            case STATUS_INVALID_DYNAMIC_OBS: return "INVALID_DYNAMIC_OBS";
+            default: return "NONE";
+        }
+    }
+
+    std::vector<double> KinodynamicAstar::getNodeElapsedTimes() const
+    {
+        std::vector<double> times;
+        times.reserve(path_nodes_.size());
+        for (const auto& n : path_nodes_)
+            times.push_back(n->elapsed_time);
+        return times;
     }
 
     double KinodynamicAstar::getDiagHeu(Eigen::Vector3d x1, Eigen::Vector3d x2)
