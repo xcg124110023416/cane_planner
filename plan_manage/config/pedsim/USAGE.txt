@@ -160,8 +160,7 @@ For an alternate port, pass the same --port PORT to start and record. Recording
 verifies the running round's identity; it never falls back to another master.
 Ctrl+C in the recording terminal stops only that recorder.
 
-VALIDATION AND REMAINING WORK
-Current stage results and next steps are maintained in
-docs/PEDSIM_IMPLEMENTATION_PROGRESS.md. The full main planner still accepts
+PLANNER INPUTS
+The planner accepts
 zero through five pedestrians per frame (fresh empty remains valid). The planner receives positions/velocities,
 not hidden pedsim goals or true forces; its current prediction remains CV.

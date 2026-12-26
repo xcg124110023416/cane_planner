@@ -62,11 +62,11 @@ flowchart LR
 
 轻量仿真追加 `mpc_passing_mode_enable:=true`，或在 pedsim 启动器追加 `--passing-mode`。Planner 3 在每次规划中选一名最接近初始预测轨迹的行人。若左右两种绕法各有至少 3 条可行样本，MPPI 先选一组，再在组内加权。其他情况沿用对全部可行样本的加权。该功能默认关闭，可与安全裕度打分独立启用。
 
-配对实验可在轻量仿真设置 `mpc_random_seed:=0`，在 pedsim 启动器设置 `--mpc-seed 0`。阶段 3 记录了迎面、横穿与双人交会的完整导航结果，并提供在相同规划输入上重放分组决策的工具。[实验方法与结果](docs/PLANNER3_MPPI_STAGE3_RESULTS.md)
+需要固定采样随机种子时，轻量仿真使用 `mpc_random_seed:=0`，pedsim 启动器使用 `--mpc-seed 0`。
 
 ### 已知局限
 
-真人接收转向提示后需要时间才能改变行走方向。Planner 3 按名义步态规划，延迟建模、补偿与控制方案属于本项目当前范围之外。现有仿真扰动默认关闭，用于复现已有观测。一次转弯测试加入 0.3 s 延迟后反复修正，45 s 内未到达。[历史测试与复现方式](docs/PLANNER3_HUMAN_RESPONSE_SIMULATION.md)
+真人接收转向提示后需要时间才能改变行走方向。Planner 3 按名义步态规划，延迟建模、补偿与控制方案属于本项目当前范围之外。可选的反应延迟仿真默认关闭。
 
 ### 行人输入与适用范围
 
@@ -112,7 +112,7 @@ roslaunch plan_manage sim_kin_replan.launch planner:=3 use_pedestrians:=true \
   pedestrian_scenario:=dwcg_crossing
 ```
 
-首次和周期 A* 都用热力图给参考路径打分。墙壁和行人当前身体框不可穿越，行人未来位置和墙边的热度提高经过代价。行人预测仍取 MPPI 的时长，A* 路线作为现有四层走廊的参考。默认仿真从场景 PCD 模拟局部点云，A* 和走廊共用膨胀体素投影出的二维占用格。局部三维 ESDF 更新与静态距离场默认关闭。用 `planner3_disable_esdf:=false` 可在同一局部膨胀地图上保留 ESDF 更新做对照。[热力图实现说明](docs/PLANNER3_SANDO_MIGRATION_REVIEW.md#热力图-a-前端)
+首次和周期 A* 都用热力图给参考路径打分。墙壁和行人当前身体框不可穿越，行人未来位置和墙边的热度提高经过代价。行人预测仍取 MPPI 的时长，A* 路线作为现有四层走廊的参考。默认仿真从场景 PCD 模拟局部点云，A* 和走廊共用膨胀体素投影出的二维占用格。局部三维 ESDF 更新与静态距离场默认关闭。用 `planner3_disable_esdf:=false` 可在同一局部膨胀地图上保留 ESDF 更新做对照。[全局参考路径更新](docs/development/planning-runtime/periodic-global-reference.md)
 
 轻量仿真和 pedsim 默认将行人热度乘以 `4.0`。对照原倍率时，轻量仿真追加 `astar_sando_pedestrian_heat_weight:=1.0`，pedsim 追加 `--astar-pedestrian-heat-weight 1.0`。该参数只缩放行人热度，墙体热度和当前身体框的硬占用独立计算。
 
@@ -226,7 +226,7 @@ bash "$(rospack find plan_manage)/scripts/start_pedsim_navigation.sh" \
 
 空场地使用专用“社会力行人”面板，可编辑零至五人。点“新增”，再用“行人起点”（P）在地图点击并拖拽设置起点/朝向，“行人终点”（K）设置目标，“选择行人”（U）或下拉框切换行人。交互模式下选中行人后显示青色 220° 视野扇区和当前朝向箭头；扇区 1 m 半径仅示意角度，不表示作用距离，独立模式不画该扇区。面板设置期望速度和终点停止、返回起点后停止或持续往返；参考单程时间用于按朝向计算终点，实际到达时间由社会力运动决定。
 
-修改起终点、应用、增删或加载会把全部行人复位等待，机器人保持当前状态。“暂停行人”冻结行人并持续发布真实静止观测。“保存场景／加载场景”操作已应用的多人 YAML 配置；默认按预设场景分别记忆，下次启动恢复配置并复位等待。加 `--fresh-scene` 可忽略且不写自动记忆，回到 YAML 预设；`--editor-state-file PATH` 可指定独立记忆文件。办公室入口暂不支持交互编辑。详见 [社会力场景编辑说明](docs/development/operator-visualization/social-scene-editor.md) 与 [实施记录](docs/PEDSIM_IMPLEMENTATION_PROGRESS.md)。
+修改起终点、应用、增删或加载会把全部行人复位等待，机器人保持当前状态。“暂停行人”冻结行人并持续发布真实静止观测。“保存场景／加载场景”操作已应用的多人 YAML 配置；默认按预设场景分别记忆，下次启动恢复配置并复位等待。加 `--fresh-scene` 可忽略且不写自动记忆，回到 YAML 预设；`--editor-state-file PATH` 可指定独立记忆文件。办公室入口暂不支持交互编辑。详见 [社会力场景编辑说明](docs/development/operator-visualization/social-scene-editor.md)。
 
 RViz 的 `MPC_ActiveCorridor` 同时显示规划端力估计：地图斥力为青色、机器人斥力为橙色、其他行人斥力为蓝色、合力为紫红色，观测速度为绿色；文字标记 `Planner force estimate`。这些力用于塑造规划凸包，pedsim 运动由其自身社会力驱动。人工计算范围的裁剪边缘不产生力，零向量不画箭头。
 
@@ -405,17 +405,13 @@ rosrun path_searching convex_corridor_replay /path/to/failure.snapshot
 
 当前运行约定见 [docs/development/planning-runtime/](docs/development/planning-runtime/index.md)，重点是 [静态 FIRI](docs/development/planning-runtime/static-firi-corridor.md)、[周期全局参考刷新](docs/development/planning-runtime/periodic-global-reference.md) 和 [行人观测事务](docs/development/planning-runtime/current-frame-pedestrian-corridor.md)。FIRI 改编代码的来源与许可见 [FIRI_NOTICE](path_searching/FIRI_NOTICE)。
 
-[历史实验索引](docs/archive/README.md)提供旧版本的实验结果及原始记录位置。
-
 <details>
-<summary>早期系统图与实验展示</summary>
+<summary>系统结构与运行界面</summary>
 
-以下图片和动画记录较早版本，用于展示硬件、定位与实验场景；算法名称和交互行为以本文当前实现说明为准。
+以下图片展示早期版本的系统结构、定位与仿真界面。
 
 ![早期系统结构](figure/current_system_overview.png)
 ![早期 RViz 运行界面](figure/runtime_rviz.png)
-![早期 DRF-MPPI 横穿让行实验](figure/stage2_crossing.gif)
-![早期多行人实验](figure/mixed_scenario.gif)
 ![FAST-LIO 重定位示例](figure/fast_lio_relocalization.png)
 ![Gazebo 走廊行人场景](figure/gazebo_world_pedestrians.png)
 ![Gazebo 重定位运行界面](figure/gazebo_relocalization_runtime.png)

@@ -24,3 +24,17 @@
 /docs/PLANNER3_INTERACTIVE_SAT.md
 /docs/PLANNER3_NARROW_CROSSING.md
 /docs/PLANNER3_TURN_LIMIT.md
+
+# Local research notes, validation reports and diagnostic plots.
+/turn_loops.png
+/docs/PEDSIM_IMPLEMENTATION_PROGRESS.md
+/docs/PLANNER3_MPPI_STAGE3_RESULTS.md
+/docs/PLANNER3_HUMAN_RESPONSE_SIMULATION.md
+/docs/PLANNER3_SANDO_MIGRATION_REVIEW.md
+/docs/DWCG_PAPER_CODE_COMPARISON.md
+/docs/figures/DWCG_PAPER_HULL_COMPARISON.png
+/docs/figures/DWCG_PAPER_HULL_COMPARISON.svg
+/docs/archive/MPC_STAGE1_EXPERIMENT_TABLES.md
+/docs/archive/README.md
+/figure/stage2_crossing.gif
+/figure/mixed_scenario.gif

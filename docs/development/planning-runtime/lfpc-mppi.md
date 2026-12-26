@@ -258,8 +258,7 @@ actual use; boundary scheduling and callback/compute time increase realized dela
 Existing protection freezes phase/pose on a failed check. Count each continuous
 STOP episode separately from successful responses; do not claim reaction/braking
 distance or unguarded human-navigation success. Goal/start/init reset pending
-cues and per-goal counters, and arrival clears queued cues. Details and evidence:
-[human response simulation](../../PLANNER3_HUMAN_RESPONSE_SIMULATION.md).
+cues and per-goal counters, and arrival clears queued cues.
 
 `/mpc/sample_trajectories` shows a bounded uniform subset of actual last-iteration
 rollouts without drawing extra random values. Existing selected trajectory,
@@ -303,9 +302,7 @@ Keep local-arrival suffix cost/full-horizon checks, true final termination,
 timed crossing/latency and real manager transaction/STOP/arrival tests.
 
 Measure the full-footprint overhead with the opt-in same-budget benchmark in
-[the corridor usage guide](../../PLANNER3_CORRIDOR_USAGE.md). The earlier
-center/circle benchmark and lightweight launch results are indexed in
-[historical experiments](../../archive/README.md).
+[the corridor usage guide](../../PLANNER3_CORRIDOR_USAGE.md).
 Finite sampling can miss feasible routes. Fixed gait does not add waiting/speed
 actions. Current-frame DWCG excludes currently occupied pedestrian space even if timed SAT
 predicts it will later be vacated; timed SAT remains an additional future check.

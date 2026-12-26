@@ -24,8 +24,9 @@ outside the project scope unless the user explicitly changes it.
 
 - Planning contracts: `docs/development/planning-runtime/index.md`.
 - RViz/operator guidance: `docs/development/operator-visualization/index.md`.
-- Social-force simulation: read `docs/PEDSIM_IMPLEMENTATION_PROGRESS.md` before
-  continuing map, pedsim, multi-pedestrian or scene-editor work; update its status
-  and next step when ending a stage.
+- Social-force simulation: see `plan_manage/config/pedsim/USAGE.txt`. Before
+  continuing map, pedsim, multi-pedestrian or scene-editor work, read the local
+  `docs/PEDSIM_IMPLEMENTATION_PROGRESS.md` if present. Update its status and next
+  step locally when ending a stage.
 - Use the repository guides above for development and verification. Trellis
   was retired from this project.

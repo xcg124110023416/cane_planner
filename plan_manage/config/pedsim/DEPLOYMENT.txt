@@ -34,8 +34,7 @@ freshness/paired-observation contract remain required for configured speeds.
 Planner 3 and the bridge now accept fresh zero-to-five-person batches; all people
 participate in A*, current-space corridors and CV timed SAT. The old node/launch
 names containing 'single' are retained for compatibility. Older validation notes
-below describe the original single-person deployment and historical candidates;
-current stage evidence is in docs/PEDSIM_IMPLEMENTATION_PROGRESS.md.
+below describe the original single-person deployment and historical candidates.
 
 Blank navigation enables enable_scene_editor. The patch now spans eight files,
 including pedsim_srvs CMakeLists.txt/package.xml and new srv/EditScene.srv.

@@ -14,6 +14,6 @@ FIRI 沿参考路径前端生成最多四个时间层。每层排除静态障碍
 
 行人输入支持零至五人，原始观测时间和接收时间均受 0.5 s 时效约束。多人凸包分别计算。步态和行人碰撞检查都基于离散姿态。
 
-五人独立模式中，行人仍可能走入原地等待的人杖包络。可复现起终点与测试统计见 [pedsim 验证记录](PEDSIM_IMPLEMENTATION_PROGRESS.md)。
+五人独立模式中，行人仍可能走入原地等待的人杖包络。
 
 配置和 RViz 图层见 [走廊使用说明](PLANNER3_CORRIDOR_USAGE.md)。约束和回退细节见 [LFPC/MPPI 运行说明](development/planning-runtime/lfpc-mppi.md)。
