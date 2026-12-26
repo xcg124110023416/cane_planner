@@ -94,15 +94,96 @@ class AutoStart(unittest.TestCase):
             b.started=True;b.workflow(rospy.Time(10.2));self.assertEqual('RUNNING',states[-1])
             b.failed=True;b.workflow(rospy.Time(11));self.assertEqual('FAULT_RESTART_ROUND',states[-1]);self.assertEqual(1,service.call_count)
 
-    def test_editor_must_acknowledge_before_release(self):
+    def test_matching_ack_cannot_bypass_missing_or_unready_editor_state(self):
+        from plan_manage.msg import SocialSceneState
+        from std_msgs.msg import String as RosString
         b=bridge.Bridge.__new__(bridge.Bridge);b.auto_start=True;b.started=False;b.failed=False
-        b.editor_required=True;b.editor_ready=False;b.goal_time=rospy.Time(10)
+        b.lock=threading.Lock();b.editor_required=True;b.editor_ready=False
+        b.goal_time=rospy.Time(10);b.goal_key='current';b.on_editor_goal_ack(RosString('current'))
         b.guard_state='PAUSED_READY';b.release_attempted=False;b.workflow_state=''
         o=Odometry();o.header.stamp=rospy.Time(10);b.odoms=OrderedDict([(1,o)])
         b.status_pub=type('Pub',(),{'publish':lambda _,m:None})()
         with patch.object(rospy,'loginfo'),patch.object(rospy,'wait_for_service'),patch.object(rospy,'ServiceProxy') as service:
             b.workflow(rospy.Time(10));self.assertEqual('WAIT_EDITOR_READY',b.workflow_state);service.assert_not_called()
-            b.editor_ready=True;b.workflow(rospy.Time(10));self.assertEqual(1,service.call_count)
+            b.on_editor_state(SocialSceneState(ready=False,start_on_goal=True))
+            b.workflow(rospy.Time(10));service.assert_not_called()
+            b.on_editor_state(SocialSceneState(ready=True,start_on_goal=True))
+            b.workflow(rospy.Time(10));self.assertEqual(1,service.call_count)
+
+    def test_editor_start_must_finish_before_unpause_without_waiting_on_running(self):
+        from plan_manage.msg import SocialSceneState
+        from std_msgs.msg import String as RosString
+        b=bridge.Bridge.__new__(bridge.Bridge);b.lock=threading.Lock()
+        b.auto_start=True;b.started=False;b.failed=False
+        b.editor_required=True;b.editor_ready=False
+        b.editor_start_on_goal=False;b.editor_goal_ack=None
+        b.goal_time=None;b.goal_key=None;b.guard_state='PAUSED_READY'
+        b.release_attempted=False;b.workflow_state=''
+        o=Odometry();o.header.stamp=rospy.Time(10);b.odoms=OrderedDict([(1,o)])
+        b.status_pub=type('Pub',(),{'publish':lambda _,m:None})()
+        # Editor publishes ready=True, start_on_goal=True, running=False (paused before unpause).
+        st=SocialSceneState(ready=True,start_on_goal=True,running=False)
+        b.on_editor_state(st)
+        goal=PoseStamped();goal.header.frame_id='world';goal.header.stamp=rospy.Time(10);goal.pose.position.x=6.;goal.pose.orientation.w=1.
+        with patch.object(rospy.Time,'now',return_value=rospy.Time(10)):
+            b.on_goal(goal)
+        with patch.object(rospy,'loginfo'),patch.object(rospy,'wait_for_service'),patch.object(rospy,'ServiceProxy') as service:
+            # Must hold in WAIT_EDITOR_START until editor acknowledges start for this goal.
+            b.workflow(rospy.Time(10))
+            self.assertEqual('WAIT_EDITOR_START',b.workflow_state)
+            service.assert_not_called()
+            # Stale/mismatched ack must not release.
+            b.on_editor_goal_ack(RosString('other-goal'))
+            b.workflow(rospy.Time(10))
+            self.assertEqual('WAIT_EDITOR_START',b.workflow_state)
+            service.assert_not_called()
+            # Matching ack releases unpause even though state.running is still False.
+            b.on_editor_goal_ack(RosString(bridge.goal_token(goal)))
+            b.workflow(rospy.Time(10))
+            self.assertEqual(1,service.call_count)
+            self.assertEqual('WAIT_PAIRED_OUTPUT',b.workflow_state)
+
+    def test_manual_mode_start_on_goal_false_does_not_block_unpause(self):
+        from plan_manage.msg import SocialSceneState
+        b=bridge.Bridge.__new__(bridge.Bridge);b.lock=threading.Lock()
+        b.auto_start=True;b.started=False;b.failed=False
+        b.editor_required=True;b.editor_ready=False
+        b.editor_start_on_goal=False;b.editor_goal_ack=None
+        b.goal_time=None;b.goal_key=None;b.guard_state='PAUSED_READY'
+        b.release_attempted=False;b.workflow_state=''
+        o=Odometry();o.header.stamp=rospy.Time(10);b.odoms=OrderedDict([(1,o)])
+        b.status_pub=type('Pub',(),{'publish':lambda _,m:None})()
+        b.on_editor_state(SocialSceneState(ready=True,start_on_goal=False,running=False))
+        goal=PoseStamped();goal.header.frame_id='world';goal.header.stamp=rospy.Time(10);goal.pose.orientation.w=1.
+        with patch.object(rospy.Time,'now',return_value=rospy.Time(10)):
+            b.on_goal(goal)
+        with patch.object(rospy,'loginfo'),patch.object(rospy,'wait_for_service'),patch.object(rospy,'ServiceProxy') as service:
+            b.workflow(rospy.Time(10))
+            self.assertEqual(1,service.call_count)
+
+    def test_editor_navigation_goal_acks_only_after_replace_and_start_succeed(self):
+        e=editor_module.Editor.__new__(editor_module.Editor)
+        e.lock=threading.RLock();e.healthy=True;e.fault='';e.error='';e.desynchronized=False
+        e.revision=2;e.initialized=True;e.remember=False;e.selected=0;e.snapshot=None
+        e.scene=dict(format='cane_pedsim_scene_v1',frame_id='world',world='blank',start_on_goal=True,pedestrians=[])
+        calls=[];acks=[]
+        e.replace=lambda scene,remember=False:calls.append('replace')
+        e.call=lambda cmd,candidate=None:calls.append(cmd)
+        e.publish=lambda:calls.append('publish')
+        e.goal_ack_pub=type('Pub',(),{'publish':lambda _,m:(calls.append('ack'),acks.append(m.data))})()
+        goal=PoseStamped();goal.header.frame_id='world';goal.header.stamp=rospy.Time(12);goal.pose.position.x=6.;goal.pose.orientation.w=1.
+        e.navigation_goal(goal)
+        self.assertEqual(['replace','start','publish','ack'],calls)
+        self.assertEqual([editor_module.goal_token(goal)],acks)
+        # Failure in start must NOT publish goal_ack.
+        calls.clear();acks.clear()
+        def fail_start(cmd,candidate=None):
+            calls.append(cmd)
+            raise ValueError('start failed')
+        e.call=fail_start
+        e.navigation_goal(goal)
+        self.assertEqual(['replace','start','publish'],calls)
+        self.assertEqual([],acks)
 
 
 class SceneVersions(unittest.TestCase):

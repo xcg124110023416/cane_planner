@@ -49,7 +49,8 @@ pedestrians:
 | `/pedsim_scene/select_point` | `PointStamped`，world 下选人 |
 | `/pedsim_scene/control` | `ControlSocialScene`，select/apply/delete/clear/reset/start/pause/load/export |
 | `/pedsim_scene/state` | `SocialSceneState`，配置、上游实际位置/阶段、版本、就绪状态及记忆错误 |
-| `/pedsim_scene/ready` | 上游完成配置确认后就绪；首轮释放仿真的条件之一 |
+| `/pedsim_scene/ready` | 供外部节点查看就绪状态。桥接器从同一条 `state` 读取 `ready` 和 `start_on_goal` |
+| `/pedsim_scene/goal_ack` | 自动启动时，桥接器等待编辑器完成本轮目标的场景替换和启动确认后解除暂停。手动模式只需编辑器状态就绪。未启用编辑器时跳过这两项检查 |
 | `/pedsim_scene/visualization` | 路线、起点方向、目标、当前身体、编号/速度/阶段及选中者的当前朝向/220° 视野；仅供显示 |
 | `/pedsim_simulator/edit_scene` | 上游 `EditScene`，编辑节点专用，不应绕过编辑器直接改场景 |
 

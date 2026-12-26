@@ -30,6 +30,14 @@ def config(person):
                 end_behavior=person.end_behavior)
 
 
+def goal_token(msg):
+    p = msg.pose.position
+    q = msg.pose.orientation
+    return '%d:%d:%d:%s:%.9g:%.9g:%.9g:%.9g:%.9g:%.9g:%.9g' % (
+        msg.header.seq, msg.header.stamp.secs, msg.header.stamp.nsecs,
+        msg.header.frame_id, p.x, p.y, p.z, q.x, q.y, q.z, q.w)
+
+
 class Editor:
     def __init__(self):
         self.lock = threading.RLock()
@@ -59,9 +67,11 @@ class Editor:
                 rospy.logwarn('Ignoring invalid remembered pedsim scene: %s', exc)
         self.state_pub = rospy.Publisher('~state', SocialSceneState, queue_size=1, latch=True)
         self.ready_pub = rospy.Publisher('~ready', Bool, queue_size=1, latch=True)
+        self.goal_ack_pub = rospy.Publisher('~goal_ack', String, queue_size=1, latch=True)
         self.marker_pub = rospy.Publisher('~visualization', MarkerArray, queue_size=1)
         self.guard_sub = rospy.Subscriber('/pedsim_simulator/guard_status', String, self.guard, queue_size=1)
         self.bridge_sub = rospy.Subscriber('/pedsim_single_bridge/status', String, self.guard, queue_size=1)
+        self.nav_sub = rospy.Subscriber('/move_base_simple/goal', PoseStamped, self.navigation_goal, queue_size=1)
         rospy.wait_for_service('/pedsim_simulator/edit_scene', timeout=15.)
         self.robot_interaction = rospy.get_param('/pedsim_simulator/pedestrians_avoid_robot', True)
         self.upstream = rospy.ServiceProxy('/pedsim_simulator/edit_scene', EditScene)
@@ -72,7 +82,6 @@ class Editor:
         self.start_sub = rospy.Subscriber('~start_pose', PoseStamped, self.place_start, queue_size=1)
         self.goal_sub = rospy.Subscriber('~goal_pose', PoseStamped, self.place_goal, queue_size=1)
         self.select_sub = rospy.Subscriber('~select_point', PointStamped, self.pick, queue_size=1)
-        self.nav_sub = rospy.Subscriber('/move_base_simple/goal', PoseStamped, self.navigation_goal, queue_size=1)
         self.publish()
         self.timer = rospy.Timer(rospy.Duration(.2), self.poll)
 
@@ -244,16 +253,22 @@ class Editor:
                     self.error='Click within 1m of a pedestrian'
             self.publish()
 
-    def navigation_goal(self, _msg):
+    def navigation_goal(self, msg):
         with self.lock:
-            if self.scene['start_on_goal'] and self.healthy and not self.fault:
+            if not self.healthy or self.fault:
+                return
+            if self.scene['start_on_goal']:
                 try:
                     self.replace(self.scene, remember=False)
                     self.call('start')
                     self.error=''
                 except (ValueError,rospy.ServiceException) as exc:
                     self.error=str(exc)
+                    self.publish()
+                    return
                 self.publish()
+            if hasattr(self, 'goal_ack_pub'):
+                self.goal_ack_pub.publish(String(goal_token(msg)))
 
     def poll(self, _event):
         with self.lock:

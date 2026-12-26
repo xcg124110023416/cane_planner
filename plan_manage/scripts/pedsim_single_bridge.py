@@ -7,13 +7,21 @@ from collections import OrderedDict
 import rospy
 import tf2_ros
 from geometry_msgs.msg import TransformStamped, Vector3, PoseStamped
-from std_msgs.msg import String, Bool
+from std_msgs.msg import String
 from std_srvs.srv import Empty
 from nav_msgs.msg import Odometry
 from onboard_detector.msg import DynamicObstacles
 from pedsim_msgs.msg import AgentStates
+from plan_manage.msg import SocialSceneState
 
 MAX_PEDESTRIANS = 5  # ConvexCorridor::kMaxPedestrians
+
+def goal_token(msg):
+    p = msg.pose.position
+    q = msg.pose.orientation
+    return '%d:%d:%d:%s:%.9g:%.9g:%.9g:%.9g:%.9g:%.9g:%.9g' % (
+        msg.header.seq, msg.header.stamp.secs, msg.header.stamp.nsecs,
+        msg.header.frame_id, p.x, p.y, p.z, q.x, q.y, q.z, q.w)
 
 def fresh(stamp, now, age=.5):
     delta=(now-stamp).to_sec()
@@ -45,9 +53,13 @@ class Bridge:
         self.scene_revision=None;self.scene_cutoff=0;self.last_output=0
         self.auto_start=rospy.get_param('~auto_start',False)
         self.editor_required=rospy.get_param('~scene_editor_required',False)
+        # Read readiness and startup mode from the same latched state.
         self.editor_ready=False
-        self.editor_sub=rospy.Subscriber('/pedsim_scene/ready',Bool,self.on_editor_ready,queue_size=1)
-        self.goal_time=None;self.guard_state='';self.release_attempted=False;self.workflow_state=''
+        self.editor_start_on_goal=False
+        self.editor_goal_ack=None
+        self.editor_state_sub=rospy.Subscriber('/pedsim_scene/state',SocialSceneState,self.on_editor_state,queue_size=1)
+        self.editor_goal_ack_sub=rospy.Subscriber('/pedsim_scene/goal_ack',String,self.on_editor_goal_ack,queue_size=1)
+        self.goal_time=None;self.goal_key=None;self.guard_state='';self.release_attempted=False;self.workflow_state=''
         self.status_pub=rospy.Publisher('~status',String,queue_size=1,latch=True)
         self.goal_sub=rospy.Subscriber('/move_base_simple/goal',PoseStamped,self.on_goal,queue_size=1)
         self.guard_sub=rospy.Subscriber('/pedsim_simulator/guard_status',String,self.on_guard,queue_size=1)
@@ -62,10 +74,16 @@ class Bridge:
         with self.lock:
             if self.goal_time is None and not self.started:
                 self.goal_time=rospy.Time.now()
+                self.goal_key=goal_token(msg)
 
-    def on_editor_ready(self,msg):
+    def on_editor_state(self,msg):
         with self.lock:
-            self.editor_ready=msg.data
+            self.editor_ready=msg.ready
+            self.editor_start_on_goal=msg.start_on_goal
+
+    def on_editor_goal_ack(self,msg):
+        with self.lock:
+            self.editor_goal_ack=msg.data
 
     def on_guard(self,msg):
         with self.lock:
@@ -101,6 +119,9 @@ class Bridge:
         elif self.started: state='RUNNING'
         elif self.goal_time is None: state='WAIT_GOAL'
         elif self.editor_required and not self.editor_ready: state='WAIT_EDITOR_READY'
+        elif (self.editor_required and self.editor_start_on_goal and
+              (self.goal_key is None or self.editor_goal_ack != self.goal_key)):
+            state='WAIT_EDITOR_START'
         elif not self.odoms: state='WAIT_PLANT'
         else:
             odom=next(reversed(self.odoms.values()))

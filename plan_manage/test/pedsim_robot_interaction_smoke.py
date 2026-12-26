@@ -27,6 +27,7 @@ def child(directory, mode):
     from pedsim_msgs.msg import AgentStates
     from pedsim_srvs.srv import EditScene, EditSceneRequest
     from std_msgs.msg import Bool, String
+    from plan_manage.msg import SocialSceneState
 
     process = subprocess.Popen(['roslaunch', '--wait', 'plan_manage', 'pedsim_single_source.launch',
         'scene_file:='+str(directory/'world.xml'), 'pedestrian_speeds:=[0.8]',
@@ -41,6 +42,7 @@ def child(directory, mode):
             rospy.Subscriber('/pedsim_simulator/guard_status', String, lambda m: guards.append(m.data), queue_size=20)]
         odom_pub = rospy.Publisher('/sim_odom', Odometry, queue_size=1)
         goal_pub = rospy.Publisher('/move_base_simple/goal', PoseStamped, queue_size=1)
+        state_pub = rospy.Publisher('/pedsim_scene/state', SocialSceneState, queue_size=1, latch=True)
         ready_pub = rospy.Publisher('/pedsim_scene/ready', Bool, queue_size=1, latch=True)
 
         def odom(_):
@@ -63,6 +65,10 @@ def child(directory, mode):
         ready_pub.publish(Bool(True))  # This harness owns the startup/editor configuration.
         goal = PoseStamped(); goal.header.frame_id = 'world'; goal.pose.orientation.w = 1.
         goal_pub.publish(goal)
+        # A standalone ready flag cannot authorize a step before the mode is known.
+        wait(lambda: 'WAIT_EDITOR_READY' in statuses, 'editor state gate')
+        assert not batches and 'WAIT_PAIRED_OUTPUT' not in statuses
+        state_pub.publish(SocialSceneState(ready=True, start_on_goal=False))
         wait(lambda: len(batches) >= 8 and 'RUNNING' in statuses, 'startup motion')
 
         def people(frames):
