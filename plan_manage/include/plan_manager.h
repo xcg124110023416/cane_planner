@@ -71,6 +71,7 @@ namespace cane_planner
         fast_planner::SDFMap::Ptr sdf_map_;
         CollisionDetection::Ptr collision_;
         LFPC::Ptr lfpc_model_;
+        LFPC::Ptr kin_lfpc_model_;
 
         unique_ptr<Astar> astar_finder_;
         unique_ptr<KinodynamicAstar> kin_finder_;
@@ -84,8 +85,31 @@ namespace cane_planner
         bool corridor_preview_enabled_ = false;
         bool timed_corridor_preview_ = false;
         bool mpc_timed_corridor_enabled_ = false;
+        bool mpc_point_corridor_enabled_ = true;
+        bool mpc_keep_warm_start_on_replan_ = false;
         bool mpc_timed_corridor_yield_enabled_ = false;
+        struct AstarSwitchDiag {
+            bool active = false;
+            uint64_t seq = 0;
+            double stamp_s = 0.;
+            Eigen::Vector2d pos = Eigen::Vector2d::Zero();
+            double yaw_deg = 0.;
+            Astar::PolylineEvaluation old_eval, new_eval;
+            bool old_corr_feasible = false;
+            std::string old_corr_reason = "UNCHECKED";
+            double ang_old_new_08 = 0., ang_old_yaw_08 = 0., ang_new_yaw_08 = 0.;
+            double ang_old_new_12 = 0., ang_old_yaw_12 = 0., ang_new_yaw_12 = 0.;
+            bool attempt0_corr_ok = false, attempt0_mppi_ok = false;
+            int attempt0_valid_samples = 0;
+            double attempt0_valid_ratio = 0.;
+        } astar_switch_diag_;
+        uint64_t astar_switch_diag_seq_ = 0;
         bool mpc_timed_goal_section_enabled_ = false;
+        double mpc_first_step_turn_limit_deg_ = 45.0;
+        int mpc_stop_recovery_cycles_ = 3;
+        bool mpc_stop_active_ = false;
+        int mpc_stop_recovery_count_ = 0;
+        std::string mpc_stop_trigger_reason_ = "OK";
         int timed_corridor_max_segments_ = 3;
         double timed_corridor_max_segment_length_ = 1.;
         double corridor_preview_period_ = .2;
@@ -132,6 +156,14 @@ namespace cane_planner
         std::vector<Eigen::Vector3d> dynObsPos_;
         std::vector<Eigen::Vector3d> dynObsVel_;
         std::vector<Eigen::Vector3d> dynObsSize_;
+        ros::Time dynObsStamp_;
+        ros::Time dynObsReceipt_;
+        bool dynObsReceived_ = false;
+        bool dynObsFrameValid_ = false;
+        std::string dynObsReason_ = "MISSING_FRAME";
+        bool kin_use_pedestrians_ = false;
+        double kin_pedestrian_max_age_ = 0.5;
+        double kin_last_search_delay_sec_ = 0.0;
         std::mutex dynObsMutex_;
         // Planner-3 source contract, separate from untouched planner-4 legacy data.
         bool pedestrians_enabled_ = false;
@@ -142,6 +174,7 @@ namespace cane_planner
         // Access only under dynObsMutex_; copied to a cycle-local message before unlock.
         std::array<double,33> transaction_diag_;
         ros::Publisher transaction_diag_pub_;
+        ros::Publisher timed_corridor_diag_pub_;
         double pedestrian_max_age_ = .5;
         std_msgs::Header pedestrian_header_;
         ros::Time pedestrian_receipt_;
@@ -169,6 +202,10 @@ namespace cane_planner
         double astar_pedestrian_weight_ = 4.;
         bool astar_sando_heatmap_ = false;
         double astar_sando_pedestrian_heat_weight_ = 1.;
+        bool astar_sando_time_attenuation_enable_ = false;
+        double astar_sando_time_attenuation_v_ref_ = 1.4;
+        double astar_sando_time_attenuation_sigma_t_ = 0.8;
+        double global_replan_heatmap_seconds_ = 0.;
         bool sim_local_observation_ = false;
         Eigen::Vector2d sim_observation_half_extent_ = Eigen::Vector2d::Zero();
         ros::Publisher sando_heatmap_pub_;
@@ -189,7 +226,8 @@ namespace cane_planner
         std::unique_ptr<GlobalRouteResult> global_route_ready_;
         bool refreshGlobalRouteLocked(const Eigen::Vector3d& pose,
             std::vector<Eigen::Vector2d>& pending_route, const ros::Time& schedule_epoch,
-            bool accept_result=true);
+            bool accept_result=true,
+            std::unique_ptr<GlobalRouteResult>* popped_candidate=nullptr);
 #ifdef CANE_MANAGER_INTERLEAVING_TEST
         // Compiled only into the manager regression target, absent from runtime.
         std::function<void()> after_mppi_test_hook_, geometry_locked_test_hook_;
@@ -302,6 +340,10 @@ namespace cane_planner
 
         // Enabled only by initialization of the lightweight planner-3 plant.
         bool timed_sim_execution_=false, execution_active_=false;
+        bool kin_lfpc_sim_execution_=false, kin_lfpc_initialized_=false;
+        std::vector<Eigen::Vector3d> kin_control_seq_;
+        size_t kin_control_idx_=0;
+        char kin_first_support_leg_=LEFT_LEG;
         LFPC execution_root_;
         Eigen::Vector3d execution_control_=Eigen::Vector3d::Zero();
         double execution_phase_=0.;
@@ -321,6 +363,10 @@ namespace cane_planner
         void publishHumanResponseLocked(const std::string& reason, bool moved=false);
         void executionCallback(const ros::TimerEvent&);
         bool advanceExecutionLocked(const ros::Time& now, bool admission_only=false);
+        void clearKinExecutionLocked();
+        bool startNextKinStepLocked(const ros::Time& now);
+        bool advanceKinExecutionLocked(const ros::Time& now);
+        void finishKinArrivalLocked();
         void publishMpcStopAdvice(const std::string& reason);
 
         Eigen::Vector3d mpc_sim_goal_;
@@ -413,7 +459,8 @@ namespace cane_planner
                                              std::vector<Eigen::Vector2d>* pending_route = nullptr,
                                              const ros::Time& schedule_epoch = ros::Time(),
                                              ConvexCorridor::TimeLayers* timed = nullptr,
-                                             ConvexCorridor::Polygon* observed_reference = nullptr);
+                                             ConvexCorridor::Polygon* observed_reference = nullptr,
+                                             std::unique_ptr<GlobalRouteResult>* popped_candidate = nullptr);
         void publishConvexCorridorLocked(const ConvexCorridor::Result& result);
         void publishTimedCollisionLocked(const ros::Time& epoch, bool show_plan, double observation_age = -1.);
         void publishSelectedFootstepsLocked(const ros::Time& epoch, bool show_plan);

@@ -344,13 +344,27 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         lfpc_model_.reset(new LFPC);
         lfpc_model_->initializeModel(nh);
         lfpc_model_->setCollisionDetection(collision_);
+        // Dedicated LFPC scratch instance for KinodynamicAstar search so tree
+        // expansion never overwrites the live plant state in lfpc_model_.
+        kin_lfpc_model_.reset(new LFPC);
+        kin_lfpc_model_->initializeModel(nh);
+        kin_lfpc_model_->setCollisionDetection(collision_);
         // init kin planner
         ROS_WARN(" kinodynamic planer start");
         kin_finder_.reset(new KinodynamicAstar);
         kin_finder_->setParam(nh);
         kin_finder_->setCollision(collision_);
-        kin_finder_->setModel(lfpc_model_);
+        kin_finder_->setModel(kin_lfpc_model_);
         kin_finder_->init();
+        if (planner_ == 2)
+        {
+            nh.param("use_pedestrians", kin_use_pedestrians_, false);
+            double fallback_age = 0.5;
+            nh.param("pedestrian/max_age", fallback_age, 0.5);
+            nh.param("kinastar/pedestrian_max_age", kin_pedestrian_max_age_, fallback_age);
+            if (!std::isfinite(kin_pedestrian_max_age_) || kin_pedestrian_max_age_ <= 0.0)
+                kin_pedestrian_max_age_ = 0.5;
+        }
         // init MPC controllers (planner=3: LFPC/LIPM MPPI, planner=4: kinematic MPPI)
         if (planner_ == 3)
         {
@@ -380,7 +394,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             ROS_WARN(" Mandatory static A* corridor start");
             convex_corridor_.reset(new ConvexCorridor);
             ConvexCorridor::Config cfg;
-            nh.param("convex_corridor/local_radius", cfg.local_radius, 3.0);
+            nh.param("convex_corridor/local_radius", cfg.local_radius, 1.5);
             nh.param("convex_corridor/clearance", cfg.clearance, 0.002);
             nh.param("convex_corridor/max_segment_length", cfg.max_segment_length, 1.0);
             nh.param("convex_corridor/max_seconds", cfg.max_seconds, 0.5);
@@ -392,6 +406,9 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             nh.param("manager/global_replan_period",global_replan_period_,.2);
             nh.param("astar/w_pedestrian_prediction",astar_pedestrian_weight_,4.);
             nh.param("astar/sando_pedestrian_heat_weight",astar_sando_pedestrian_heat_weight_,1.);
+            nh.param("astar/sando_time_attenuation_enable",astar_sando_time_attenuation_enable_,false);
+            nh.param("astar/sando_time_attenuation_v_ref",astar_sando_time_attenuation_v_ref_,1.4);
+            nh.param("astar/sando_time_attenuation_sigma_t",astar_sando_time_attenuation_sigma_t_,0.8);
             if(!std::isfinite(astar_pedestrian_weight_) || astar_pedestrian_weight_<0.) {
                 ROS_WARN("[Astar] Invalid pedestrian prediction weight, using 0.");
                 astar_pedestrian_weight_=0.;
@@ -400,14 +417,34 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                 ROS_WARN("[Astar] Invalid SANDO pedestrian heat weight, using 1.");
                 astar_sando_pedestrian_heat_weight_=1.;
             }
+            if(!std::isfinite(astar_sando_time_attenuation_v_ref_) || astar_sando_time_attenuation_v_ref_<=0.) {
+                ROS_WARN("[Astar] Invalid SANDO time attenuation v_ref, using 1.4.");
+                astar_sando_time_attenuation_v_ref_=1.4;
+            }
+            if(!std::isfinite(astar_sando_time_attenuation_sigma_t_) || astar_sando_time_attenuation_sigma_t_<=0.) {
+                ROS_WARN("[Astar] Invalid SANDO time attenuation sigma_t, using 0.8.");
+                astar_sando_time_attenuation_sigma_t_=0.8;
+            }
             nh.param("convex_corridor/preview_length",corridor_preview_length_,20.);
             nh.param("convex_corridor/preview_enabled",corridor_preview_enabled_,true);
             nh.param("convex_corridor/preview_period",corridor_preview_period_,.2);
             nh.param("timed_corridor/preview",timed_corridor_preview_,false);
             nh.param("mpc/timed_corridor_enable",mpc_timed_corridor_enabled_,false);
+            nh.param("mpc/point_corridor_enable",mpc_point_corridor_enabled_,true);
+            nh.param("mpc/keep_warm_start_on_replan",mpc_keep_warm_start_on_replan_,false);
             nh.param("mpc/timed_corridor_yield_enable",mpc_timed_corridor_yield_enabled_,false);
             nh.param("mpc/timed_goal_section_enable",mpc_timed_goal_section_enabled_,false);
-            nh.param("timed_corridor/max_segments",timed_corridor_max_segments_,3);
+            nh.param("mpc/first_step_turn_limit_deg",mpc_first_step_turn_limit_deg_,45.0);
+            if(!std::isfinite(mpc_first_step_turn_limit_deg_) || mpc_first_step_turn_limit_deg_<0.) {
+                ROS_WARN("[MPC] Invalid mpc/first_step_turn_limit_deg, using 45.0 deg.");
+                mpc_first_step_turn_limit_deg_=45.0;
+            }
+            nh.param("mpc/stop_recovery_cycles",mpc_stop_recovery_cycles_,3);
+            if(mpc_stop_recovery_cycles_<1) {
+                ROS_WARN("[MPC] Invalid mpc/stop_recovery_cycles, using 1.");
+                mpc_stop_recovery_cycles_=1;
+            }
+            nh.param("timed_corridor/max_segments",timed_corridor_max_segments_,5);
             nh.param("timed_corridor/max_segment_length",timed_corridor_max_segment_length_,1.);
             convex_corridor_->setConfig(cfg);
             nh.param("use_pedestrians", pedestrians_enabled_, false);
@@ -453,6 +490,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                                      &PlannerManager::dynamicObstaclesCallback, this);
         // Timer
         timed_sim_execution_=planner_==3 && simulation_ && !gazebo_sim_;
+        kin_lfpc_sim_execution_=planner_==2 && simulation_ && !gazebo_sim_;
         nh.param("human_response/enabled",human_response_enabled_,false);
         double response_delay;
         nh.param("human_response/reaction_delay",response_delay,.3);
@@ -464,7 +502,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         human_response_vis_pub_=nh.advertise<visualization_msgs::MarkerArray>("/mpc/human_response",1);
         mppi_replay_pub_=nh.advertise<plan_manage::MppiReplayInput>("/mpc/replay_input", 4);
         execution_diag_pub_=nh.advertise<std_msgs::Float64MultiArray>("/mpc/execution_diagnostics",20);
-        if(timed_sim_execution_)execution_timer_=nh.createTimer(ros::Duration(.02), &PlannerManager::executionCallback,this);
+        if(timed_sim_execution_ || kin_lfpc_sim_execution_)execution_timer_=nh.createTimer(ros::Duration(.02), &PlannerManager::executionCallback,this);
         exec_timer_ =
             nh.createTimer(ros::Duration(0.1), &PlannerManager::execFSMCallback, this);
         // replan_timer_ =
@@ -495,6 +533,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         mpc_best_traj_pub_ = nh.advertise<visualization_msgs::Marker>("/mpc/best_traj", 10);
         mpc_selected_footsteps_pub_ = nh.advertise<visualization_msgs::MarkerArray>("/mpc/selected_footsteps", 1);
         transaction_diag_pub_ = nh.advertise<std_msgs::Float64MultiArray>("/mpc/transaction_diagnostics",10);
+        timed_corridor_diag_pub_ = nh.advertise<std_msgs::Float64MultiArray>("/mpc/timed_corridor_diagnostics",10);
         mpc_debug_metrics_pub_ = nh.advertise<std_msgs::Float64MultiArray>("/mpc/debug_metrics", 10);
         mpc_stop_advice_pub_ = nh.advertise<std_msgs::Bool>("/mpc/stop_advice", 10);
         mpc_stop_reason_pub_ = nh.advertise<std_msgs::String>("/mpc/stop_reason", 10);
@@ -1398,7 +1437,8 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
     ConvexCorridor::Result PlannerManager::updateAndPublishConvexCorridorLocked(
         const Eigen::Vector3d& current_pose, PedestrianFrameToken* used_frame,
         std::vector<Eigen::Vector2d>* pending_route, const ros::Time& schedule_epoch,
-        ConvexCorridor::TimeLayers* timed, ConvexCorridor::Polygon* observed_reference)
+        ConvexCorridor::TimeLayers* timed, ConvexCorridor::Polygon* observed_reference,
+        std::unique_ptr<GlobalRouteResult>* popped_candidate)
     {
         ConvexCorridor::Result result;
         if(timed)*timed=ConvexCorridor::TimeLayers();
@@ -1429,7 +1469,10 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             publishConvexCorridorLocked(result);return result;
         }
         auto config=convex_corridor_->getConfig();
-        if(mpc_controller_)config.footprint=mpc_controller_->footprintConfig();
+        if(mpc_controller_) {
+            config.footprint=mpc_controller_->footprintConfig();
+            if(mpc_point_corridor_enabled_)config.footprint.enabled=false;
+        }
         config.root_yaw=current_pose.z();convex_corridor_->setConfig(config);
         auto reference_path=ConvexCorridor::referencePath(global_waypoints_,global_wp_idx_,current_pose.head<2>(),corridor_planning_length_);
         if (reference_path.size() < 2 || !collision_)
@@ -1475,7 +1518,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                     result.failure_reason=ConvexCorridor::FailureReason::INVALID_INPUT;
                     publishConvexCorridorLocked(result);return result;
                 }
-                if(refreshGlobalRouteLocked(current_pose,*pending_route,schedule_epoch)) {
+                if(refreshGlobalRouteLocked(current_pose,*pending_route,schedule_epoch,true,popped_candidate)) {
                     reference_path=ConvexCorridor::referencePath(*pending_route,0,current_pose.head<2>(),corridor_planning_length_);
                     if (!window) {
                         lo=reference_path.front();hi=lo;
@@ -1531,6 +1574,85 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             }
             certifyCorridorRoot(result,current_pose.head<2>(),
                 HumanCaneFootprint::relative(config.footprint,current_pose.z()),timed != nullptr);
+            static const bool switch_diag = (std::getenv("CANE_ASTAR_SWITCH_DIAG") != nullptr &&
+                                             std::string(std::getenv("CANE_ASTAR_SWITCH_DIAG")) == "1");
+            if (switch_diag && pending_route && !pending_route->empty() && astar_finder_ && global_waypoints_.size() >= 2) {
+                astar_switch_diag_ = AstarSwitchDiag();
+                astar_switch_diag_.active = true;
+                astar_switch_diag_.seq = ++astar_switch_diag_seq_;
+                astar_switch_diag_.stamp_s = corridor_geometry_epoch_.toSec();
+                astar_switch_diag_.pos = current_pose.head<2>();
+                astar_switch_diag_.yaw_deg = current_pose.z() * 180.0 / M_PI;
+
+                // Build old_full from current actual position to goal along retained global_waypoints_.
+                size_t old_near = std::min(global_wp_idx_, global_waypoints_.size() - 2);
+                double best_d2 = std::numeric_limits<double>::infinity();
+                for (size_t i = old_near; i + 1 < global_waypoints_.size(); ++i) {
+                    const auto e = (global_waypoints_[i + 1] - global_waypoints_[i]).eval();
+                    if (e.squaredNorm() < 1e-18) continue;
+                    const double t = std::max(0., std::min(1., (current_pose.head<2>() - global_waypoints_[i]).dot(e) / e.squaredNorm()));
+                    const double d2 = (current_pose.head<2>() - global_waypoints_[i] - t * e).squaredNorm();
+                    if (d2 <= best_d2) { best_d2 = d2; old_near = i; }
+                }
+                const auto old_full = ConvexCorridor::referencePath(global_waypoints_, old_near, current_pose.head<2>(), 0.);
+
+                // Evaluate both old_full and *pending_route on the SAME current snapshot & SANDO heatmap.
+                Astar::GlobalReferenceQuery dq;
+                dq.start = current_pose.head<2>();
+                dq.goal = end_pt_;
+                if (snapshotGlobalReference(dq)) {
+                    populateGlobalReferenceForecastLocked(dq, corridor_geometry_epoch_);
+                    Astar::evaluatePolylinesOnSnapshot(dq, old_full, *pending_route,
+                                                       astar_switch_diag_.old_eval, astar_switch_diag_.new_eval);
+                }
+
+                // Also test read-only whether FIRI timed corridor on old_full is still feasible now.
+                auto old_ref = ConvexCorridor::referencePath(global_waypoints_, old_near, current_pose.head<2>(), corridor_planning_length_);
+                if (window && old_ref.size() >= 2) clipReferenceToObservedGrid(old_ref, grid, config.clearance);
+                if (old_ref.size() >= 2 && timed && mpc_controller_ && lfpc_model_) {
+                    ConvexCorridor old_builder;
+                    auto old_cfg = config;
+                    old_cfg.max_seconds = std::min(.1, old_cfg.max_seconds);
+                    old_builder.setConfig(old_cfg);
+                    const auto old_tl = old_builder.buildTimeLayers(old_ref, grid,
+                        movingPedestrianPolygonsLocked(corridor_geometry_epoch_),
+                        timed_corridor_max_segments_, timed_corridor_max_segment_length_,
+                        mpc_controller_->horizonSteps(), lfpc_model_->stepDuration());
+                    auto old_res = old_tl.spatialUnion();
+                    certifyCorridorRoot(old_res, current_pose.head<2>(),
+                        HumanCaneFootprint::relative(old_cfg.footprint, current_pose.z()), true);
+                    astar_switch_diag_.old_corr_feasible = old_res.feasible;
+                    astar_switch_diag_.old_corr_reason = old_res.feasible ? "OK" :
+                        ConvexCorridor::failureReasonName(old_res.failure_reason);
+                } else {
+                    astar_switch_diag_.old_corr_feasible = false;
+                    astar_switch_diag_.old_corr_reason = "OLD_REF_EMPTY";
+                }
+
+                auto wrap_deg = [](double rad) {
+                    return std::atan2(std::sin(rad), std::cos(rad)) * 180.0 / M_PI;
+                };
+                auto look_yaw = [&](const std::vector<Eigen::Vector2d>& path, double dist, double& out_yaw) {
+                    const auto sub = ConvexCorridor::referencePath(path, 0, current_pose.head<2>(), dist);
+                    if (sub.size() < 2) return false;
+                    const Eigen::Vector2d d = sub.back() - current_pose.head<2>();
+                    if (d.norm() < 1e-6) return false;
+                    out_yaw = std::atan2(d.y(), d.x());
+                    return true;
+                };
+                const double yaw_rad = current_pose.z();
+                double oy08 = yaw_rad, ny08 = yaw_rad, oy12 = yaw_rad, ny12 = yaw_rad;
+                if (look_yaw(old_full, 0.8, oy08) && look_yaw(*pending_route, 0.8, ny08)) {
+                    astar_switch_diag_.ang_old_new_08 = std::abs(wrap_deg(ny08 - oy08));
+                    astar_switch_diag_.ang_old_yaw_08 = wrap_deg(oy08 - yaw_rad);
+                    astar_switch_diag_.ang_new_yaw_08 = wrap_deg(ny08 - yaw_rad);
+                }
+                if (look_yaw(old_full, lookahead_dist_, oy12) && look_yaw(*pending_route, lookahead_dist_, ny12)) {
+                    astar_switch_diag_.ang_old_new_12 = std::abs(wrap_deg(ny12 - oy12));
+                    astar_switch_diag_.ang_old_yaw_12 = wrap_deg(oy12 - yaw_rad);
+                    astar_switch_diag_.ang_new_yaw_12 = wrap_deg(ny12 - yaw_rad);
+                }
+            }
             if(!timed && result.feasible && !result.complete)
                 ROS_INFO_THROTTLE(1.,"[Corridor] certified prefix length=%.2f m, suffix_reason=%s",
                     result.covered_length,ConvexCorridor::failureReasonName(result.truncation_reason));
@@ -1551,17 +1673,20 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
     }
 
     bool PlannerManager::refreshGlobalRouteLocked(const Eigen::Vector3d& pose,
-        std::vector<Eigen::Vector2d>& pending_route,const ros::Time& schedule_epoch,bool accept_result)
+        std::vector<Eigen::Vector2d>& pending_route,const ros::Time& schedule_epoch,bool accept_result,
+        std::unique_ptr<GlobalRouteResult>* popped_candidate)
     {
+        if(popped_candidate)popped_candidate->reset();
         if(!astar_finder_ || !std::isfinite(global_replan_period_) || global_replan_period_<.1 || global_replan_period_>5.)return false;
         const auto now=ros::Time::now();
         bool ready=false;
         if(global_route_job_.valid() && global_route_job_.wait_for(std::chrono::seconds(0))==std::future_status::ready)
             global_route_ready_.reset(new GlobalRouteResult(global_route_job_.get()));
         if(accept_result && global_route_ready_) {
-                const auto result=std::move(*global_route_ready_);global_route_ready_.reset();
+                auto result=std::move(*global_route_ready_);global_route_ready_.reset();
                 const auto& candidate=result.search;
                 transaction_diag_[14]=global_replan_seconds_=candidate.seconds;
+                global_replan_heatmap_seconds_=candidate.profile.heatmap_seconds;
                 transaction_diag_[22]=candidate.profile.hard_seconds;
                 transaction_diag_[23]=candidate.profile.soft_seconds;
                 transaction_diag_[24]=candidate.profile.grid_seconds;
@@ -1598,6 +1723,9 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                 }
                 if(result.heatmap && global_replan_reason_!="SUPERSEDED" && global_replan_reason_!="EXPIRED")
                     sando_heatmap_pub_.publish(result.heatmap);
+                result.heatmap.reset();
+                if(ready && popped_candidate)
+                    popped_candidate->reset(new GlobalRouteResult(std::move(result)));
         } else if(global_route_job_.valid())global_replan_reason_="SEARCHING";
         const auto epoch=schedule_epoch.isZero()?now:schedule_epoch;
         if(last_global_replan_.isZero() || epoch<last_global_replan_ || next_global_replan_.isZero())
@@ -1645,6 +1773,9 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
     {
         query.sando_heatmap=astar_sando_heatmap_;
         query.sando_pedestrian_heat_weight=astar_sando_pedestrian_heat_weight_;
+        query.sando_time_attenuation_enable=astar_sando_time_attenuation_enable_;
+        query.sando_time_attenuation_v_ref=astar_sando_time_attenuation_v_ref_;
+        query.sando_time_attenuation_sigma_t=astar_sando_time_attenuation_sigma_t_;
         query.capture_heatmap=sando_heatmap_pub_ && sando_heatmap_pub_.getNumSubscribers()>0;
         if(!query.sando_heatmap)query.obstacles=currentPedestrianPolygonsLocked(epoch);
         if(!lfpc_model_ || !mpc_controller_)return;
@@ -1721,8 +1852,30 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                         {{.31f,.84f,.94f}}, {{.38f,.89f,.64f}}, {{.49f,.58f,1.f}},
                         {{.73f,.55f,1.f}}, {{1.f,.47f,.71f}}
                     }};
-                    size_t valid=0,blocked=0,budget=0;
+                    size_t valid=0,complete_layers=0,blocked=0,budget=0;
                     double z=.24;
+                    double total_ref_len=0.;
+                    for(size_t k=0;k+1<timed.reference.size();++k)
+                        total_ref_len+=(timed.reference[k+1]-timed.reference[k]).norm();
+                    auto slice_polyline=[&](double s_lo,double s_hi) {
+                        ConvexCorridor::Polygon poly;
+                        if(timed.reference.size()<2 || s_hi<=s_lo+1e-9)return poly;
+                        double acc=0.;
+                        for(size_t k=0;k+1<timed.reference.size();++k) {
+                            const auto a=timed.reference[k],b=timed.reference[k+1];
+                            const double len=(b-a).norm();
+                            if(len<=1e-12)continue;
+                            const double e0=acc,e1=acc+len;
+                            acc=e1;
+                            if(e1<s_lo || e0>s_hi)continue;
+                            const double t0=std::max(0.,(s_lo-e0)/len);
+                            const double t1=std::min(1.,(s_hi-e0)/len);
+                            const auto p0=(a+t0*(b-a)).eval(),p1=(a+t1*(b-a)).eval();
+                            if(poly.empty() || (p0-poly.back()).norm()>1e-9)poly.push_back(p0);
+                            if((p1-poly.back()).norm()>1e-9)poly.push_back(p1);
+                        }
+                        return poly;
+                    };
                     for(size_t i=0;i<timed.layers.size();++i,z+=.19) {
                         const auto& layer=timed.layers[i];
                         const auto& color=layer_colors[i % layer_colors.size()];
@@ -1741,35 +1894,41 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                             if(close && !marker.points.empty())marker.points.push_back(marker.points.front());
                             markers.markers.push_back(marker);
                         };
-                        size_t available=0;
-                        for(size_t j=0;j<layer.cells.size();++j) {
-                            const auto& cell=layer.cells[j];
-                            if(cell.feasible) {
-                                for(const auto& region:cell.segments)line(region.vertices,j,true,color[0],color[1],color[2]);
-                                line({timed.reference[j],timed.reference[j+1]},20+j,false,.8,.94,1.);
-                                ++available;
-                            } else {
-                                const bool expired=cell.failure_reason==ConvexCorridor::FailureReason::BUDGET;
-                                line({timed.reference[j],timed.reference[j+1]},j,false,1.,expired?.75:.12,.08);
-                                budget+=expired;
-                                blocked+=cell.failure_reason==ConvexCorridor::FailureReason::DYNAMIC_REFERENCE_BLOCKED;
-                            }
+                        for(size_t j=0;j<layer.regions.size();++j) {
+                            line(layer.regions[j].vertices,static_cast<int>(j),true,color[0],color[1],color[2]);
                         }
-                        valid+=available;
+                        if(layer.covered_length>1e-6) {
+                            const auto covered_poly=slice_polyline(0.,layer.covered_length);
+                            if(covered_poly.size()>=2)line(covered_poly,80,false,.8,.94,1.);
+                        }
+                        if(!layer.complete) {
+                            const bool expired=layer.failure_reason==ConvexCorridor::FailureReason::BUDGET;
+                            const auto tail_poly=slice_polyline(layer.covered_length,total_ref_len);
+                            if(tail_poly.size()>=2)line(tail_poly,81,false,1.,expired?.75:.12,.08);
+                            budget+=expired;
+                            blocked+=layer.failure_reason==ConvexCorridor::FailureReason::DYNAMIC_REFERENCE_BLOCKED;
+                        } else {
+                            ++complete_layers;
+                        }
+                        valid+=layer.regions.size();
                         for(size_t j=0;j<layer.swept_obstacles.size();++j)
-                            line(layer.swept_obstacles[j],100+j,true,1.,.55,.08);
+                            line(layer.swept_obstacles[j],100+static_cast<int>(j),true,1.,.55,.08);
                         marker.ns=layer_name;marker.id=200;marker.points.clear();
                         marker.type=visualization_msgs::Marker::TEXT_VIEW_FACING;marker.scale.z=.14;
-                        marker.pose.position.x=timed.reference.front().x();
-                        marker.pose.position.y=timed.reference.front().y();marker.pose.position.z=z+.08;
+                        if(!timed.reference.empty()) {
+                            marker.pose.position.x=timed.reference.front().x();
+                            marker.pose.position.y=timed.reference.front().y();
+                        }
+                        marker.pose.position.z=z+.08;
                         marker.color.r=color[0];marker.color.g=color[1];marker.color.b=color[2];marker.color.a=1.;
                         std::ostringstream label;
                         label<<std::fixed<<std::setprecision(2)<<'+'<<layer.start<<" to +"<<layer.end<<" s  "
-                             <<available<<'/'<<layer.cells.size();
+                             <<layer.regions.size()<<" reg ("
+                             <<(layer.complete?"OK":ConvexCorridor::failureReasonName(layer.failure_reason))<<')';
                         marker.text=label.str();markers.markers.push_back(marker);
                     }
-                    ROS_INFO_THROTTLE(1.,"[TimedCorridorPreview] layers=%zu segments=%zu valid=%zu blocked=%zu budget=%zu %.1f ms",
-                        timed.layers.size(),timed.reference.size()-1,valid,blocked,budget,1000.*timed.elapsed_seconds);
+                    ROS_INFO_THROTTLE(1.,"[TimedCorridorPreview] layers=%zu complete=%zu regions=%zu blocked=%zu budget=%zu %.1f ms",
+                        timed.layers.size(),complete_layers,valid,blocked,budget,1000.*timed.elapsed_seconds);
                 }
                 corridor_preview_pub_.publish(markers);
                 return;
@@ -1861,7 +2020,12 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         auto path=ConvexCorridor::referencePath(global_waypoints_,global_wp_idx_,pose.head<2>(),
                                                 timed_corridor_preview_?0.:path_length);
         if(path.size()<2){publishCorridorPreviewLocked(nullptr);return;}
-        auto config=convex_corridor_->getConfig();config.root_yaw=pose.z();config.max_seconds=std::min(.1,config.max_seconds);
+        auto config=convex_corridor_->getConfig();
+        if(mpc_controller_) {
+            config.footprint=mpc_controller_->footprintConfig();
+            if(mpc_point_corridor_enabled_)config.footprint.enabled=false;
+        }
+        config.root_yaw=pose.z();config.max_seconds=std::min(.1,config.max_seconds);
         Eigen::Vector2d lo=path.front(),hi=lo;
         if(timed_corridor_preview_) {
             lo.array()-=path_length;hi.array()+=path_length;
@@ -2053,6 +2217,11 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         if (shouldIgnoreDuplicateGoal(new_goal, yaw, "2D Nav"))
             return;
         resetCorridorForGoalLocked();
+        kin_last_search_delay_sec_ = 0.0;
+        dynObsReceived_ = false;
+        dynObsFrameValid_ = false;
+        dynObsReason_ = "MISSING_FRAME";
+        clearKinExecutionLocked();
         end_pt_ = new_goal;
         end_state_(0) = msg->pose.position.x;
         end_state_(1) = msg->pose.position.y;
@@ -2085,6 +2254,11 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         if (shouldIgnoreDuplicateGoal(new_goal, yaw, "waypoint"))
             return;
         resetCorridorForGoalLocked();
+        kin_last_search_delay_sec_ = 0.0;
+        dynObsReceived_ = false;
+        dynObsFrameValid_ = false;
+        dynObsReason_ = "MISSING_FRAME";
+        clearKinExecutionLocked();
         end_pt_ = new_goal;
         end_state_(0) = msg->poses[0].pose.position.x;
         end_state_(1) = msg->poses[0].pose.position.y;
@@ -2124,10 +2298,12 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         odom_pos_(1) = py;
         odom_pos_(2) = 0.0;
 
-        if(timed_sim_execution_) {
+        if(timed_sim_execution_ || kin_lfpc_sim_execution_) {
             resetCorridorForGoalLocked();
+            clearKinExecutionLocked();
             lfpc_model_->reset(Eigen::Vector3d(0,0,yaw),Eigen::Vector3d(px,py,0),LEFT_LEG,0);
-            resetHumanResponseLocked(yaw);
+            kin_lfpc_initialized_=true;
+            if(timed_sim_execution_)resetHumanResponseLocked(yaw);
             odom_vel_=Eigen::Vector3d(0,0,yaw);
             mpc_reached_goal_=false;publishSimOdom(true);
             if(have_target_)changeFSMExecState(GEN_NEW_TRAJ);
@@ -2286,6 +2462,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         if (planner_==3) {
             publishSelectedFootstepsLocked(ros::Time::now(),false);
             ++global_route_revision_;global_route_ready_.reset();execution_active_=false;execution_phase_=0.;
+            mpc_stop_active_=false;mpc_stop_recovery_count_=0;mpc_stop_trigger_reason_="OK";
             if(sando_heatmap_pub_ && sando_heatmap_pub_.getNumSubscribers()>0) {
                 visualization_msgs::Marker marker;
                 marker.header.frame_id="world";marker.ns="sando_heatmap";
@@ -2297,7 +2474,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             ++corridor_preview_revision_;corridor_preview_started_=corridor_preview_next_=ros::Time();publishCorridorPreviewLocked(nullptr);
             if(human_cane_pub_) {visualization_msgs::MarkerArray clear;visualization_msgs::Marker marker;marker.header.frame_id="world";marker.header.stamp=ros::Time::now();marker.action=visualization_msgs::Marker::DELETEALL;clear.markers.push_back(marker);human_cane_pub_.publish(clear);}
             initial_route_active_=false;last_global_replan_=next_global_replan_=ros::Time();
-            if(mpc_controller_) {mpc_controller_->clearConvexCorridor();mpc_controller_->resetWarmStart();}
+            if(mpc_controller_) {mpc_controller_->clearConvexCorridor();mpc_controller_->resetWarmStart("GOAL_RESET");}
             clearPedestrianMarkersLocked();
         }
     }
@@ -2599,25 +2776,61 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         }
         publishDynamicObstacleBodies(msg);
 
+        const ros::Time receipt = ros::Time::now();
         std::lock_guard<std::mutex> lock(dynObsMutex_);
-        
+        dynObsReceived_ = true;
+        dynObsStamp_ = msg->header.stamp;
+        dynObsReceipt_ = receipt;
+        dynObsFrameValid_ = false;
+        dynObsReason_ = "MALFORMED_FRAME";
+
         // 清空旧数据
         dynObsPos_.clear();
         dynObsVel_.clear();
         dynObsSize_.clear();
-        
-        // 从消息中提取动态障碍物信息
+
+        if (msg->position.size() != size_t(msg->num) ||
+            msg->velocity.size() != size_t(msg->num) ||
+            msg->size.size() != size_t(msg->num))
+        {
+            return;
+        }
+        if (msg->header.stamp.isZero() || receipt.isZero() ||
+            msg->header.stamp > receipt ||
+            (receipt - msg->header.stamp).toSec() > kin_pedestrian_max_age_)
+        {
+            dynObsReason_ = "INVALID_HEADER";
+            // Still populate vectors for legacy WPG (non-prediction mode) backward compatibility
+            for (size_t i = 0; i < msg->num; ++i) {
+                dynObsPos_.emplace_back(msg->position[i].x, msg->position[i].y, msg->position[i].z);
+                dynObsVel_.emplace_back(msg->velocity[i].x, msg->velocity[i].y, msg->velocity[i].z);
+                dynObsSize_.emplace_back(msg->size[i].x, msg->size[i].y, msg->size[i].z);
+            }
+            return;
+        }
+
+        // 从消息中提取动态障碍物信息并检查数值有效性
+        bool all_values_valid = true;
         for (size_t i = 0; i < msg->num; ++i) {
             Eigen::Vector3d pos(msg->position[i].x, msg->position[i].y, msg->position[i].z);
             Eigen::Vector3d vel(msg->velocity[i].x, msg->velocity[i].y, msg->velocity[i].z);
             Eigen::Vector3d size(msg->size[i].x,
                                  msg->size[i].y,
                                  msg->size[i].z);
-            
+            if (!pos.allFinite() || pos.cwiseAbs().maxCoeff() > 1e4 ||
+                !vel.allFinite() || vel.norm() > 10.0 ||
+                !size.allFinite() || size.minCoeff() < 0.01 || size.maxCoeff() > 4.0)
+            {
+                all_values_valid = false;
+            }
             dynObsPos_.push_back(pos);
             dynObsVel_.push_back(vel);
             dynObsSize_.push_back(size);
-            // cout<<"Dynamic Obstacle " << i << ": Pos(" << pos.transpose() << "), Vel(" << vel.transpose() << "), Size(" << size.transpose() << ")" << endl; 
+        }
+        if (all_values_valid)
+        {
+            dynObsFrameValid_ = true;
+            dynObsReason_ = "OK";
         }
     }
 
@@ -2677,6 +2890,8 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                 if (planner_==3 && simulation_ && !gazebo_sim_ &&
                     have_odom_ && lfpc_model_ && !have_target_)
                     publishSimOdom(true);
+                else if (kin_lfpc_sim_execution_ && have_odom_ && lfpc_model_)
+                    publishSimOdom(true);
                 if (!have_target_)
                     return;
                 changeFSMExecState(GEN_NEW_TRAJ);
@@ -2697,10 +2912,20 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                 }
                 else if (planner_ == 2)
                 {
+                    if (kin_lfpc_sim_execution_)
+                    {
+                        std::lock_guard<std::mutex> lock(dynObsMutex_);
+                        if ((odom_pos_.head<2>() - end_pt_).norm() <= global_wp_arrival_radius_)
+                        {
+                            finishKinArrivalLocked();
+                            break;
+                        }
+                    }
                     success2 = callKinodynamicAstarPlan();
                     if (success2)
                     {
-                        loadSimPath();
+                        if (!kin_lfpc_sim_execution_)
+                            loadSimPath();
                         changeFSMExecState(EXEC_TRAJ);
                     }
                     else
@@ -2781,10 +3006,20 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                 }
                 else if (planner_ == 2)
                 {
+                    if (kin_lfpc_sim_execution_)
+                    {
+                        std::lock_guard<std::mutex> lock(dynObsMutex_);
+                        if ((odom_pos_.head<2>() - end_pt_).norm() <= global_wp_arrival_radius_)
+                        {
+                            finishKinArrivalLocked();
+                            break;
+                        }
+                    }
                     success2 = callKinodynamicAstarPlan();
                     if (success2)
                     {
-                        loadSimPath();
+                        if (!kin_lfpc_sim_execution_)
+                            loadSimPath();
                         changeFSMExecState(EXEC_TRAJ);
                     }
                     else
@@ -2822,19 +3057,32 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             }
             case EXEC_TRAJ:
             {
-                // if (success1) // a star success
-                // {
-                //     displayAstar();
-                //     publishAstarPath();
-                // }
-                // else if (success2) // kin star success
-                // {
-                //     drawBspline(*bspline_init_, 0.1, Eigen::Vector4d(1.0, 0, 0.0, 1), true, 0.2,
-                //                 Eigen::Vector4d(1, 0, 0, 1));   //发布拟合的b样条
-                //     // displayKinastar(); //发布离散点和足迹
-                //     // publishKinodynamicAstarPath();  //发布路径
-                // }
-                // 仿真模式下沿路径推进odom (planner=3由MPC_STEP自行处理)
+                if (kin_lfpc_sim_execution_)
+                {
+                    std::lock_guard<std::mutex> lock(dynObsMutex_);
+                    if (!have_target_)
+                        return;
+                    const Eigen::Vector2d odom_pt(odom_pos_(0), odom_pos_(1));
+                    if ((odom_pt - end_pt_).norm() <= global_wp_arrival_radius_)
+                    {
+                        finishKinArrivalLocked();
+                        return;
+                    }
+                    if (!execution_active_)
+                    {
+                        if (kin_control_idx_ < kin_control_seq_.size())
+                        {
+                            startNextKinStepLocked(ros::Time::now());
+                        }
+                        else
+                        {
+                            publishSimOdom(true);
+                            changeFSMExecState(REPLAN_TRAJ);
+                        }
+                    }
+                    break;
+                }
+                // 仿真模式下沿路径推进odom (planner=2,3由LFPC执行器处理, planner=4由MPC_STEP处理)
                 if (simulation_ && planner_ != 3 && planner_ != 4)
                     stepSimMotion();
 
@@ -2842,12 +3090,18 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
 
                 double dis2end = (odom_pt - end_pt_).norm();
                 double dis2start = (odom_pt - start_pt_).norm();
+                const bool path_exhausted =
+                    simulation_ && (sim_path_.empty() || sim_path_idx_ >= sim_path_.size());
                 if (dis2end <= global_wp_arrival_radius_)
                 {
                     have_target_ = false;
                     sim_path_.clear();
                     ROS_WARN("Reach the destination");
                     changeFSMExecState(WAIT_TARGET);
+                }
+                else if (path_exhausted)
+                {
+                    changeFSMExecState(REPLAN_TRAJ);
                 }
                 else if (dis2end < no_replan_thresh_)
                 {
@@ -3023,35 +3277,234 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
     {
         static int num = 0;
 
+        const auto wall_t0 = std::chrono::steady_clock::now();
         kin_finder_->reset();
-        num++;       
-        // ==================== 从缓存获取动态障碍物信息（通过话题订阅更新） ====================
+        kin_finder_->setGoalTolerance(global_wp_arrival_radius_);
+        num++;
+
+        Eigen::Vector3d plan_start_state = Eigen::Vector3d::Zero();
+        Eigen::Vector3d input = Eigen::Vector3d::Zero();
+        Eigen::Vector3d plan_end_state = Eigen::Vector3d::Zero();
+        char fixed_next_leg = 0;
+        int start_step_num = 0;
+        bool starting_from_rest = true;
+        double obs_age_sec = 0.0;
+        bool obs_valid = true;
+        double plan_delay_est_sec = 0.0;
+
+        const ros::Time plan_epoch = ros::Time::now();
         {
             std::lock_guard<std::mutex> lock(dynObsMutex_);
-            // 将缓存的动态障碍物信息传给kinodynamic_astar
+            // 将缓存的动态障碍物信息与观测时效传给 kinodynamic_astar
             kin_finder_->setDynamicObstacles(dynObsPos_, dynObsVel_, dynObsSize_);
-            // cout<<"Set " << dynObsPos_.size() << " dynamic obstacles to kinodynamic A*." << endl;
+            if (kin_use_pedestrians_)
+            {
+                const double stamp_age = (!plan_epoch.isZero() && !dynObsStamp_.isZero())
+                                             ? (plan_epoch - dynObsStamp_).toSec()
+                                             : -1.0;
+                const double receipt_age = (!plan_epoch.isZero() && !dynObsReceipt_.isZero())
+                                               ? (plan_epoch - dynObsReceipt_).toSec()
+                                               : -1.0;
+                obs_valid = dynObsReceived_ && dynObsFrameValid_ &&
+                            !plan_epoch.isZero() && !dynObsStamp_.isZero() &&
+                            stamp_age >= 0.0 && receipt_age >= 0.0 &&
+                            stamp_age <= kin_pedestrian_max_age_ &&
+                            receipt_age <= kin_pedestrian_max_age_;
+                obs_age_sec = obs_valid ? stamp_age : -1.0;
+            }
+            if (kin_finder_->pedestrianPredictionEnabled())
+            {
+                // Causal latency estimate from the previous completed search (bounded to one step).
+                plan_delay_est_sec = std::max(0.0, std::min(0.35, kin_last_search_delay_sec_));
+            }
+            kin_finder_->setDynamicObstacleTiming(
+                obs_age_sec, obs_valid, kin_use_pedestrians_, plan_delay_est_sec);
+            if (kin_use_pedestrians_ && !obs_valid)
+            {
+                const double wall_ms = std::chrono::duration<double, std::milli>(
+                                           std::chrono::steady_clock::now() - wall_t0).count();
+                std::cout << "[Kin-Astar-Diag] call=" << num
+                          << " success=0 status=WAIT_DYNAMIC_OBS"
+                          << " wall_ms=" << wall_ms << " sim_ms=0"
+                          << " delay_est_ms=" << (plan_delay_est_sec * 1000.0)
+                          << " nodes=0 iters=0 obs_age_ms=-1000 obs_valid=0" << std::endl;
+                if (kin_lfpc_sim_execution_ && lfpc_model_)
+                {
+                    clearKinExecutionLocked();
+                    publishSimOdom(true);
+                }
+                return false;
+            }
+            plan_end_state = end_state_;
+            if (kin_lfpc_sim_execution_ && lfpc_model_)
+            {
+                if (!kin_lfpc_initialized_)
+                {
+                    lfpc_model_->reset(Eigen::Vector3d(0.0, 0.0, start_state_(2)),
+                                       Eigen::Vector3d(odom_pos_(0), odom_pos_(1), 0.0),
+                                       LEFT_LEG, 0);
+                    kin_lfpc_initialized_ = true;
+                }
+                const Eigen::Vector3d com = lfpc_model_->getCOMPos();
+                const Eigen::Matrix<double, 6, 1> st = lfpc_model_->getState();
+                const double vx0 = st(0);
+                const double vy0 = st(1);
+                const double yaw = st(4);
+                start_pt_(0) = com(0);
+                start_pt_(1) = com(1);
+                start_state_(0) = com(0);
+                start_state_(1) = com(1);
+                start_state_(2) = yaw;
+                odom_pos_ = com;
+                plan_start_state = start_state_;
+                input << vx0, vy0, yaw;
+                start_step_num = lfpc_model_->getStepNum();
+                starting_from_rest = (start_step_num == 0 && std::hypot(vx0, vy0) < 1e-6);
+                fixed_next_leg = starting_from_rest ? 0 : lfpc_model_->getSupportFeet();
+            }
+            else
+            {
+                start_pt_(0) = odom_pos_(0);
+                start_pt_(1) = odom_pos_(1);
+                start_state_(0) = odom_pos_(0);
+                start_state_(1) = odom_pos_(1);
+                plan_start_state = start_state_;
+                input << 0.0, 0.0, start_state_(2); // vx, vy, theta
+            }
         }
-        // =========================================================================
-        
-        start_pt_(0) = odom_pos_(0);
-        start_pt_(1) = odom_pos_(1);
-        start_state_(0) = odom_pos_(0);
-        start_state_(1) = odom_pos_(1);
-        Eigen::Vector3d input;
-        // double vx, vy;
-        // vx = 0.5 * sin(start_state_(2));
-        // vy = 0.5 * cos(start_state_(2));
-        // input << 0.0, vx, 0.0, vy;
-        input << 0.0, 0.0, start_state_(2);//vx,vy,theta
-        //
+
         ros::Time time_1 = ros::Time::now();
-        cout<<"end_state_: "<<end_state_.transpose()<<endl;
-        bool plan_success = kin_finder_->search(start_state_, input, end_state_);
+        cout<<"end_state_: "<<plan_end_state.transpose()<<endl;
+        bool plan_success = kin_finder_->search(
+            plan_start_state, input, plan_end_state, fixed_next_leg, start_step_num);
+
+        auto fail_stop_kin = [&]() {
+            if (kin_lfpc_sim_execution_ && lfpc_model_)
+            {
+                std::lock_guard<std::mutex> lock(dynObsMutex_);
+                clearKinExecutionLocked();
+                const Eigen::Vector3d com = lfpc_model_->getCOMPos();
+                const double yaw = lfpc_model_->getNextIterState()(2);
+                const char next_leg = lfpc_model_->getSupportFeet();
+                const char prev_leg = (next_leg == LEFT_LEG) ? RIGHT_LEG : LEFT_LEG;
+                lfpc_model_->reset(Eigen::Vector3d(0.0, 0.0, yaw), com, prev_leg, 0);
+                odom_pos_ = lfpc_model_->getCOMPos();
+                odom_vel_ = Eigen::Vector3d(0.0, 0.0, yaw);
+                start_state_(0) = odom_pos_(0);
+                start_state_(1) = odom_pos_(1);
+                start_state_(2) = yaw;
+                publishSimOdom(true);
+            }
+        };
 
         if (!plan_success) {
+            const double wall_ms = std::chrono::duration<double, std::milli>(
+                                       std::chrono::steady_clock::now() - wall_t0).count();
+            const double sim_ms = (ros::Time::now() - time_1).toSec() * 1000.0;
+            std::cout << "[Kin-Astar-Diag] call=" << num
+                      << " success=0 status=" << kin_finder_->getLastSearchStatusName()
+                      << " wall_ms=" << wall_ms << " sim_ms=" << sim_ms
+                      << " delay_est_ms=" << (plan_delay_est_sec * 1000.0)
+                      << " nodes=" << kin_finder_->getLastUsedNodeNum()
+                      << " iters=" << kin_finder_->getLastIterNum()
+                      << " obs_age_ms=" << (obs_age_sec * 1000.0)
+                      << " obs_valid=" << (obs_valid ? 1 : 0) << std::endl;
             ROS_WARN("[Planner Manager]: Kinodynamic A* failed to find a path!");
-            return false; // 直接退出函数
+            fail_stop_kin();
+            return false;
+        }
+
+        // Update causal search-duration estimate from the real completed search time.
+        const double search_sim_sec = std::max(0.0, (ros::Time::now() - plan_epoch).toSec());
+        const double search_wall_sec =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - wall_t0).count();
+
+        if (kin_lfpc_sim_execution_ && lfpc_model_)
+        {
+            const auto controls = kin_finder_->getControlSequence();
+            const char first_leg = kin_finder_->getFirstSupportLeg();
+            if (controls.empty())
+            {
+                const double wall_ms = std::chrono::duration<double, std::milli>(
+                                           std::chrono::steady_clock::now() - wall_t0).count();
+                const double sim_ms = (ros::Time::now() - time_1).toSec() * 1000.0;
+                std::cout << "[Kin-Astar-Diag] call=" << num
+                          << " success=0 status=EMPTY_CONTROLS"
+                          << " wall_ms=" << wall_ms << " sim_ms=" << sim_ms
+                          << " delay_est_ms=" << (plan_delay_est_sec * 1000.0)
+                          << " nodes=" << kin_finder_->getLastUsedNodeNum()
+                          << " iters=" << kin_finder_->getLastIterNum()
+                          << " obs_age_ms=" << (obs_age_sec * 1000.0)
+                          << " obs_valid=" << (obs_valid ? 1 : 0) << std::endl;
+                std::lock_guard<std::mutex> lock(dynObsMutex_);
+                clearKinExecutionLocked();
+                publishSimOdom(true);
+                ROS_WARN("[Planner Manager]: Kinodynamic A* returned an empty control sequence.");
+                return false;
+            }
+            std::lock_guard<std::mutex> lock(dynObsMutex_);
+            kin_last_search_delay_sec_ = std::max(0.0, std::min(0.35, std::max(search_sim_sec, search_wall_sec)));
+
+            // Post-search execution-epoch re-validation for WPG-P:
+            // re-check the planned first step against the latest fresh observation at actual t_exec.
+            const ros::Time exec_epoch = ros::Time::now();
+            if (kin_finder_->pedestrianPredictionEnabled() && kin_use_pedestrians_)
+            {
+                const double exec_stamp_age = (!exec_epoch.isZero() && !dynObsStamp_.isZero())
+                                                  ? (exec_epoch - dynObsStamp_).toSec()
+                                                  : -1.0;
+                const double exec_receipt_age = (!exec_epoch.isZero() && !dynObsReceipt_.isZero())
+                                                    ? (exec_epoch - dynObsReceipt_).toSec()
+                                                    : -1.0;
+                const bool exec_obs_valid = dynObsReceived_ && dynObsFrameValid_ &&
+                                            !exec_epoch.isZero() && !dynObsStamp_.isZero() &&
+                                            exec_stamp_age >= 0.0 && exec_receipt_age >= 0.0 &&
+                                            exec_stamp_age <= kin_pedestrian_max_age_ &&
+                                            exec_receipt_age <= kin_pedestrian_max_age_;
+                kin_finder_->setDynamicObstacles(dynObsPos_, dynObsVel_, dynObsSize_);
+                kin_finder_->setDynamicObstacleTiming(
+                    exec_obs_valid ? exec_stamp_age : -1.0, exec_obs_valid, true, 0.0);
+                if (!exec_obs_valid || !kin_finder_->validateFirstStepAtExecution(exec_stamp_age))
+                {
+                    const double wall_ms = std::chrono::duration<double, std::milli>(
+                                               std::chrono::steady_clock::now() - wall_t0).count();
+                    const double sim_ms = (exec_epoch - time_1).toSec() * 1000.0;
+                    std::cout << "[Kin-Astar-Diag] call=" << num
+                              << " success=0 status=" << (exec_obs_valid ? "POST_SEARCH_COLLISION" : "POST_SEARCH_STALE_OBS")
+                              << " wall_ms=" << wall_ms << " sim_ms=" << sim_ms
+                              << " delay_est_ms=" << (plan_delay_est_sec * 1000.0)
+                              << " nodes=" << kin_finder_->getLastUsedNodeNum()
+                              << " iters=" << kin_finder_->getLastIterNum()
+                              << " obs_age_ms=" << (exec_obs_valid ? exec_stamp_age * 1000.0 : -1000.0)
+                              << " obs_valid=" << (exec_obs_valid ? 1 : 0) << std::endl;
+                    clearKinExecutionLocked();
+                    const Eigen::Vector3d com = lfpc_model_->getCOMPos();
+                    const double yaw = lfpc_model_->getNextIterState()(2);
+                    const char next_leg = lfpc_model_->getSupportFeet();
+                    const char prev_leg = (next_leg == LEFT_LEG) ? RIGHT_LEG : LEFT_LEG;
+                    lfpc_model_->reset(Eigen::Vector3d(0.0, 0.0, yaw), com, prev_leg, 0);
+                    odom_pos_ = lfpc_model_->getCOMPos();
+                    odom_vel_ = Eigen::Vector3d(0.0, 0.0, yaw);
+                    start_state_(0) = odom_pos_(0);
+                    start_state_(1) = odom_pos_(1);
+                    start_state_(2) = yaw;
+                    publishSimOdom(true);
+                    ROS_WARN("[Planner Manager]: WPG-P rejected first step at execution epoch (lag=%.1fms).",
+                             (exec_epoch - plan_epoch).toSec() * 1000.0);
+                    return false;
+                }
+            }
+
+            if (starting_from_rest)
+            {
+                const char prev_leg = (first_leg == LEFT_LEG) ? RIGHT_LEG : LEFT_LEG;
+                lfpc_model_->reset(input, lfpc_model_->getCOMPos(), prev_leg, 0);
+            }
+            kin_control_seq_ = controls;
+            kin_control_idx_ = 0;
+            kin_first_support_leg_ = first_leg;
+            startNextKinStepLocked(exec_epoch);
+            publishSimOdom(starting_from_rest);
         }
 
         // B-spline fitting disabled (not needed for front-end validation)
@@ -3059,13 +3512,20 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         publishKinodynamicAstarPath();
 
         ros::Time time_2 = ros::Time::now();
+        const double wall_ms = std::chrono::duration<double, std::milli>(
+                                   std::chrono::steady_clock::now() - wall_t0).count();
+        const double sim_ms = (time_2 - time_1).toSec() * 1000.0;
+        std::cout << "[Kin-Astar-Diag] call=" << num
+                  << " success=1 status=" << kin_finder_->getLastSearchStatusName()
+                  << " wall_ms=" << wall_ms << " sim_ms=" << sim_ms
+                  << " delay_est_ms=" << (plan_delay_est_sec * 1000.0)
+                  << " nodes=" << kin_finder_->getLastUsedNodeNum()
+                  << " iters=" << kin_finder_->getLastIterNum()
+                  << " obs_age_ms=" << (obs_age_sec * 1000.0)
+                  << " obs_valid=" << (obs_valid ? 1 : 0) << std::endl;
         if (plan_success)
         {
             std::cout << "kin：" << num << "，usedtime：" <<(time_2 - time_1).toSec() << endl;
-            // vector<Eigen::Vector3d> list;
-            // list = kin_finder_->getPath();  //多个com_pos组成的路径点
-            // double len = getPathLen(list);  //路径长度
-            // std::cout << len << ",1" << std::endl;
         }
         return plan_success;
     }
@@ -3094,7 +3554,17 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
     void PlannerManager::stepSimMotion()
     {
         if (sim_path_.empty() || sim_path_idx_ >= sim_path_.size())
+        {
+            nav_msgs::Odometry odom;
+            odom.header.frame_id = "world";
+            odom.header.stamp = ros::Time::now();
+            odom.pose.pose.position.x = odom_pos_(0);
+            odom.pose.pose.position.y = odom_pos_(1);
+            odom.pose.pose.position.z = 0.0;
+            odom.pose.pose.orientation = tf::createQuaternionMsgFromYaw(start_state_(2));
+            sim_odom_pub_.publish(odom);
             return;
+        }
 
         double step = sim_speed_ * 0.1;  // 0.1s timer interval
         Eigen::Vector2d cur(odom_pos_(0), odom_pos_(1));
@@ -3247,6 +3717,9 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         mpc_step_count_ = 0;
         mpc_stuck_steps_ = 0;
         mpc_reached_goal_ = false;
+        mpc_stop_active_ = false;
+        mpc_stop_recovery_count_ = 0;
+        mpc_stop_trigger_reason_ = "OK";
         mpc_interaction_scene_ = SCENE_NONE;
         mpc_interaction_mode_ = MODE_CONTINUE;
         mpc_interaction_debug_ = InteractionDebug();
@@ -3415,7 +3888,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                 ROS_WARN_THROTTLE(1.0,
                                   "[MPC] Syncing LFPC model to localization, drift=%.2fm",
                                   model_err);
-                mpc_controller_->resetWarmStart();
+                mpc_controller_->resetWarmStart("LOCALIZATION_DRIFT");
             }
 
             // Gazebo/localization is the ground truth for the next MPC cycle.
@@ -3457,6 +3930,9 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             publishTimedCollisionLocked(ros::Time::now(), false);
             publishSelectedFootstepsLocked(ros::Time::now(), false);
             mpc_reached_goal_ = true;
+            mpc_stop_active_ = false;
+            mpc_stop_recovery_count_ = 0;
+            mpc_stop_trigger_reason_ = "OK";
             if(human_response_enabled_) {
                 human_response_.reset(lfpc_model_->getNextIterState().z());
                 publishHumanResponseLocked("OK");
@@ -3489,6 +3965,9 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             publishSelectedFootstepsLocked(ros::Time::now(), false);
             ROS_WARN("[MPC] Stuck for %d steps, triggering replan", STUCK_THRESHOLD);
             mpc_reached_goal_ = false;
+            mpc_stop_active_ = false;
+            mpc_stop_recovery_count_ = 0;
+            mpc_stop_trigger_reason_ = "OK";
             if (gazebo_sim_) { geometry_msgs::Twist cmd; cmd_vel_pub_.publish(cmd); }
             return true;
         }
@@ -3499,6 +3978,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         // Waiting callbacks are ordered after commit, not checked by this cycle.
         PedestrianFrameToken captured_frame;
         std::vector<Eigen::Vector2d> pending_route;
+        std::unique_ptr<GlobalRouteResult> popped_candidate;
         Eigen::Vector3d corridor_pose=current_com;corridor_pose.z()=lfpc_model_->getNextIterState()(2);
         ConvexCorridor::Result convex_corridor_result;
         CorridorPreview planning_preview;
@@ -3508,19 +3988,23 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         std::string rejected_candidate;
         ConvexCorridor::Polygon observed_reference;
         const auto route_checks_started=std::chrono::steady_clock::now();
+        astar_switch_diag_.active = false;
         for(int attempt=0;attempt<2;++attempt) {
             double original_budget=0.;
             if(attempt==1) {
                 auto config=convex_corridor_->getConfig();original_budget=config.max_seconds;
                 config.max_seconds-=std::chrono::duration<double>(std::chrono::steady_clock::now()-route_checks_started).count();
-                if(config.max_seconds<=0.)break;
+                if(config.max_seconds<=0.) {
+                    break;
+                }
                 convex_corridor_->setConfig(config);
             }
             transaction_diag_[13]=std::numeric_limits<double>::quiet_NaN();
             convex_corridor_result=updateAndPublishConvexCorridorLocked(corridor_pose,&captured_frame,
                 attempt==0?&pending_route:nullptr,schedule_epoch,
                 mpc_timed_corridor_enabled_?&planning_preview.timed:nullptr,
-                sim_local_observation_?&observed_reference:nullptr);
+                sim_local_observation_?&observed_reference:nullptr,
+                attempt==0?&popped_candidate:nullptr);
             if(attempt==1) {
                 auto config=convex_corridor_->getConfig();config.max_seconds=original_budget;convex_corridor_->setConfig(config);
             }
@@ -3530,9 +4014,9 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                 mpc_controller_->setConvexCorridor(convex_corridor_result.segments);
                 if(mpc_timed_corridor_enabled_) {
                     mpc_controller_->setTimedCorridor(planning_preview.timed);
-                    if(mpc_timed_goal_section_enabled_)
-                        mpc_controller_->setTimedGoalSection(planning_preview.timed,
-                                                            lookahead_dist_,end_pt_,global_wp_arrival_radius_);
+                    mpc_controller_->setTimedGoalSection(planning_preview.timed,
+                                                        lookahead_dist_,end_pt_,global_wp_arrival_radius_,
+                                                        !mpc_timed_goal_section_enabled_);
                 }
             } else mpc_controller_->clearConvexCorridor();
             prediction_epoch=mpc_timed_corridor_enabled_?corridor_geometry_epoch_:ros::Time::now();
@@ -3554,13 +4038,43 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                 const auto target=ConvexCorridor::referencePath(reference,0,current_com.head<2>(),lookahead_dist_);
                 if (!target.empty()) planning_goal=Eigen::Vector3d(target.back().x(),target.back().y(),0.);
             }
-            if (!pending_route.empty()) mpc_controller_->resetWarmStart();
+            // An existing shifted sequence is only a proposal. plan() evaluates
+            // it against the new corridor and goal before committing any step.
+            mpc_controller_->clearSecondaryReferenceSeed();
+            if (!pending_route.empty() && !mpc_keep_warm_start_on_replan_)
+                mpc_controller_->resetWarmStart("NEW_REFERENCE");
             std::vector<Eigen::Vector2d> seed_reference;
-            if(convex_corridor_result.feasible) {
+            if (convex_corridor_result.feasible) {
                 seed_reference = !observed_reference.empty() ? std::move(observed_reference) :
                     ConvexCorridor::referencePath(pending_route.empty()?global_waypoints_:pending_route,
                         pending_route.empty()?global_wp_idx_:0,current_com.head<2>(),corridor_planning_length_);
-                mpc_controller_->seedReference(*lfpc_model_,seed_reference);
+                static const bool loop_diag = (std::getenv("CANE_MPPI_LOOP_DIAG") != nullptr &&
+                                               std::string(std::getenv("CANE_MPPI_LOOP_DIAG")) == "1");
+                if (loop_diag) {
+                    auto fmt_pts = [](const std::vector<Eigen::Vector2d>& pts, size_t start, size_t max_n) {
+                        std::ostringstream o; o << std::fixed << std::setprecision(2) << "[";
+                        for (size_t i = start, c = 0; i < pts.size() && c < max_n; ++i, ++c) {
+                            if (c) o << ",";
+                            o << "[" << pts[i].x() << "," << pts[i].y() << "]";
+                        }
+                        o << "]"; return o.str();
+                    };
+                    const double gb_deg = std::atan2(end_pt_.y() - current_com.y(), end_pt_.x() - current_com.x()) * 180.0 / M_PI;
+                    ROS_INFO("[LOOP_DIAG_REF] {\"attempt\":%d,\"pos\":[%.3f,%.3f],\"yaw\":%.2f,\"goal_b\":%.2f,"
+                             "\"has_pending\":%d,\"wp_idx\":%zu,\"ret_n\":%zu,\"pend_n\":%zu,\"seed_n\":%zu,"
+                             "\"ret\":%s,\"pend\":%s,\"seed\":%s}",
+                             attempt, current_com.x(), current_com.y(), lfpc_model_->getNextIterState()(2) * 180.0 / M_PI, gb_deg,
+                             pending_route.empty() ? 0 : 1, static_cast<size_t>(global_wp_idx_), global_waypoints_.size(), pending_route.size(), seed_reference.size(),
+                             fmt_pts(global_waypoints_, static_cast<size_t>(global_wp_idx_), 10).c_str(),
+                             fmt_pts(pending_route, 0, 12).c_str(),
+                             fmt_pts(seed_reference, 0, 16).c_str());
+                }
+                if (!pending_route.empty() && mpc_controller_->hasWarmStart() &&
+                    mpc_controller_->dualCenterSamplingEnabled()) {
+                    mpc_controller_->setSecondaryReferenceSeed(*lfpc_model_, seed_reference);
+                } else {
+                    mpc_controller_->seedReference(*lfpc_model_, seed_reference);
+                }
             }
             std::unique_ptr<plan_manage::MppiReplayInput> snapshot;
             // The existing replay message carries a single spatial corridor.
@@ -3569,11 +4083,25 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                 MppiReplayAccess::captureSampler(*mpc_controller_, *snapshot);
             }
             control=mpc_controller_->plan(lfpc_model_,planning_goal,&end_pt_,global_wp_arrival_radius_);
+            if (attempt == 0 && astar_switch_diag_.active) {
+                const auto d0 = mpc_controller_->getDebugMetrics();
+                astar_switch_diag_.attempt0_corr_ok = convex_corridor_result.feasible;
+                astar_switch_diag_.attempt0_mppi_ok = mpc_controller_->lastPlanValid();
+                astar_switch_diag_.attempt0_valid_samples = d0.valid_trajectory_count;
+                astar_switch_diag_.attempt0_valid_ratio = d0.valid_sample_ratio;
+            }
             if (snapshot) publishReplayInput(mppi_replay_pub_, *snapshot, *lfpc_model_, *mpc_controller_,
                 prediction_epoch, planning_goal, end_pt_, global_wp_arrival_radius_, seed_reference, convex_corridor_result.segments);
             total_mppi_seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-mppi_started).count();
+            if (convex_corridor_result.feasible && collision_->getStaticMapRevision()!=corridor_map_revision_) {
+                convex_corridor_result=ConvexCorridor::Result();
+                convex_corridor_result.failure_reason=ConvexCorridor::FailureReason::MAP_CHANGED;
+                planning_preview.timed.layers.clear();
+                mpc_controller_->clearConvexCorridor();publishConvexCorridorLocked(convex_corridor_result);
+            }
             if(pending_route.empty() || (convex_corridor_result.feasible && mpc_controller_->lastPlanValid()) ||
-               convex_corridor_result.failure_reason==ConvexCorridor::FailureReason::DYNAMIC_DATA_INVALID)break;
+               convex_corridor_result.failure_reason==ConvexCorridor::FailureReason::DYNAMIC_DATA_INVALID ||
+               convex_corridor_result.failure_reason==ConvexCorridor::FailureReason::MAP_CHANGED)break;
             rejected_candidate=convex_corridor_result.feasible?"MPPI_REJECTED":"REBUILD_FAILED";
             candidate_search_seconds=global_replan_seconds_;
             ROS_INFO_THROTTLE(1.,"[MPC global] Candidate rejected: %s; rechecking retained route",
@@ -3581,7 +4109,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             // Reject the candidate, then rebuild and optimize the RETAINED
             // route using this current observation. Never reuse old geometry,
             // controls or plant state, and never schedule another search here.
-            pending_route.clear();mpc_controller_->resetWarmStart();
+            pending_route.clear();popped_candidate.reset();mpc_controller_->resetWarmStart("CANDIDATE_REJECTED");
         }
         if(!rejected_candidate.empty()) {
             global_replan_seconds_=candidate_search_seconds;
@@ -3612,26 +4140,76 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         }
         transaction_diag_[31]=static_cast<double>(convex_corridor_result.failure_reason);
         bool timed_execution_blocked = false;
+        bool recovery_overlap = false;
         if (convex_corridor_result.feasible && mpc_controller_->lastPlanValid()) {
             timed_execution_blocked = !mpc_controller_->revalidateTimedPath(
                 pedestrians_enabled_ ? (execution_epoch-planned_frame.stamp).toSec() : 0.,
-                /*reject_overlap=*/false);
+                mpc_stop_active_ ? MpcController::AdmissionMode::StopRecovery : MpcController::AdmissionMode::Walking);
             const auto& hit = mpc_controller_->collisionWitness();
+            // A predicted overlap resets the STOP recovery streak.
+            recovery_overlap = mpc_stop_active_ && hit.valid;
             if(hit.valid) {
                 ROS_WARN_THROTTLE(.5,"[MPC admission] TIMED_EXECUTION_COLLISION future=%.3f s",
                                   hit.future_time);
             }
             if(!mpc_timed_corridor_enabled_)prediction_epoch=execution_epoch;
         }
+        const bool corridor_ok = convex_corridor_result.feasible;
+        const bool plan_valid = corridor_ok && !timed_execution_blocked && mpc_controller_->lastPlanValid();
+        const bool no_feasible_trajectory = corridor_ok && !timed_execution_blocked && !mpc_controller_->lastPlanValid();
+        const double first_step_turn_deg = plan_valid ? std::abs(control.z()) * 180.0 / M_PI : 0.0;
         const double corridor_yield_duration = mpc_timed_corridor_yield_enabled_ && timed_sim_execution_ &&
-            planned_frame.enabled && !pedestrian_observations_.empty() && convex_corridor_result.feasible &&
-            mpc_controller_->lastPlanValid() ?
+            planned_frame.enabled && !pedestrian_observations_.empty() && plan_valid ?
             mpc_controller_->timedCorridorYieldDuration((execution_epoch-prediction_epoch).toSec()) : 0.;
-        const bool corridor_yield=corridor_yield_duration>0.;
-        const bool refreshed=!pending_route.empty() && convex_corridor_result.feasible &&
-                             mpc_controller_->lastPlanValid() && !corridor_yield;
+        const bool corridor_yield = corridor_yield_duration > 0.;
+        // Only the command admitted for execution is subject to the turn limit.
+        const bool turn_exceeded = plan_valid && mpc_first_step_turn_limit_deg_ > 0. &&
+                                   first_step_turn_deg > mpc_first_step_turn_limit_deg_;
+        const bool plan_safe_to_walk = plan_valid && !turn_exceeded && !corridor_yield && !recovery_overlap;
+
+        bool stop_recovery_holding = false;
+        std::string stop_reason = "OK";
+        if (turn_exceeded || corridor_yield || no_feasible_trajectory) {
+            stop_reason = turn_exceeded ? "FIRST_STEP_TURN_EXCEEDED" : corridor_yield ? "CORRIDOR_YIELD" :
+                (mpc_timed_corridor_enabled_ ? "NO_FEASIBLE_TIMED_TRAJECTORY" : "NO_FEASIBLE_TRAJECTORY");
+            mpc_stop_active_ = true;
+            mpc_stop_recovery_count_ = 0;
+            mpc_stop_trigger_reason_ = stop_reason;
+        } else if (!corridor_ok || timed_execution_blocked) {
+            if (mpc_stop_active_) {
+                mpc_stop_recovery_count_ = 0;
+                stop_reason = mpc_stop_trigger_reason_;
+            }
+        } else if (recovery_overlap) {
+            mpc_stop_recovery_count_ = 0;
+            stop_reason = "STOP_RECOVERY_OVERLAP";
+        } else if (mpc_stop_active_) {
+            ++mpc_stop_recovery_count_;
+            const int required_recovery = std::max(1, mpc_stop_recovery_cycles_);
+            if (mpc_stop_recovery_count_ >= required_recovery) {
+                mpc_stop_active_ = false;
+                mpc_stop_recovery_count_ = 0;
+                mpc_stop_trigger_reason_ = "OK";
+            } else {
+                stop_recovery_holding = true;
+                stop_reason = "STOP_RECOVERY_WAIT";
+            }
+        }
+        const bool stop_advice = stop_reason != "OK";
+        const bool refreshed = !pending_route.empty() && plan_safe_to_walk;
         if(!pending_route.empty() && !refreshed) {
-            if(corridor_yield)global_replan_reason_="CORRIDOR_YIELD";
+            if(convex_corridor_result.failure_reason==ConvexCorridor::FailureReason::MAP_CHANGED &&
+               popped_candidate && popped_candidate->revision==global_route_revision_ &&
+               popped_candidate->dynamic==pedestrians_enabled_) {
+                if(!global_route_ready_) {
+                    const size_t retained_pts = popped_candidate->search.path.size();
+                    global_route_ready_ = std::move(popped_candidate);
+                    global_replan_reason_ = "DEFERRED_MAP_CHANGED";
+                    ROS_INFO("[MPC global] Retained uncommitted A* candidate after MAP_CHANGED (%zu pts) for next cycle",
+                             retained_pts);
+                }
+            } else if(turn_exceeded || corridor_yield)global_replan_reason_=stop_reason;
+            else if(recovery_overlap)global_replan_reason_=stop_reason;
             else if(timed_execution_blocked)global_replan_reason_="EXECUTION_REJECTED";
             else if(convex_corridor_result.failure_reason==ConvexCorridor::FailureReason::DYNAMIC_DATA_INVALID)
                 global_replan_reason_="EXPIRED";
@@ -3639,14 +4217,14 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         transaction_diag_[17]=std::chrono::duration<double>(std::chrono::steady_clock::now()-authorization_started).count();
         Eigen::Vector3d new_com = current_com;
         bool response_execution_blocked=false;
-        if (convex_corridor_result.feasible && mpc_controller_->lastPlanValid() && !corridor_yield) {
+        if(refreshed) {
+            global_waypoints_=std::move(pending_route);global_wp_idx_=0;++corridor_preview_revision_;
+            reanchorWaypoint(current_com.head<2>());global_replan_reason_="SUCCESS";
+        }
+        if (plan_safe_to_walk && !stop_recovery_holding) {
             // Admit lightweight execution, or integrate the other plant adapter,
             // immediately after authorization and before debug/visual output.
             const auto integration_started=std::chrono::steady_clock::now();
-            if(refreshed) {
-                global_waypoints_=std::move(pending_route);global_wp_idx_=0;++corridor_preview_revision_;
-                reanchorWaypoint(current_com.head<2>());global_replan_reason_="SUCCESS";
-            }
             if(timed_sim_execution_) {
                 execution_root_.copyState(*lfpc_model_);execution_control_=control;
                 execution_phase_=0.;execution_clock_=ros::Time::now();
@@ -3680,9 +4258,36 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         }
         if(global_replan_reason_!="NOT_NEEDED")publishConvexCorridorLocked(convex_corridor_result);
         if(refreshed) {
+            ROS_INFO("[MPC route_accepted] t=%.4f pts=%zu search_ms=%.2f heat_ms=%.3f",
+                execution_epoch.toSec(), global_waypoints_.size(), global_replan_seconds_*1000.,
+                global_replan_heatmap_seconds_*1000.);
             ROS_INFO_THROTTLE(.5,"[MPC global] Accepted periodic full A* route: %zu points, search %.1f ms",
                 global_waypoints_.size(),global_replan_seconds_*1000.);
             publishAstarPath();publishWaypointsList();publishCurrentWaypoint();
+        }
+        if (astar_switch_diag_.active) {
+            const auto& d = astar_switch_diag_;
+            const double eta = (d.old_eval.valid && d.new_eval.valid && d.old_eval.total_cost > 1e-9)
+                ? (d.old_eval.total_cost - d.new_eval.total_cost) / d.old_eval.total_cost : 0.0;
+            ROS_INFO("[ASTAR_SWITCH_DIAG] {\"seq\":%llu,\"t\":%.4f,\"pos\":[%.3f,%.3f],\"yaw\":%.2f,"
+                     "\"old_len\":%.3f,\"new_len\":%.3f,\"old_conn\":%.3f,\"new_conn\":%.3f,"
+                     "\"old_heat\":%.3f,\"new_heat\":%.3f,\"old_tot\":%.3f,\"new_tot\":%.3f,\"eta\":%.5f,"
+                     "\"ang_on_08\":%.2f,\"ang_oy_08\":%.2f,\"ang_ny_08\":%.2f,"
+                     "\"ang_on_12\":%.2f,\"ang_oy_12\":%.2f,\"ang_ny_12\":%.2f,"
+                     "\"old_astar_ok\":%d,\"old_astar_rsn\":\"%s\",\"new_astar_ok\":%d,"
+                     "\"old_corr_ok\":%d,\"old_corr_rsn\":\"%s\","
+                     "\"att0_corr\":%d,\"att0_mppi\":%d,\"att0_val\":%d,\"att0_vrat\":%.4f,"
+                     "\"accepted\":%d,\"reason\":\"%s\"}",
+                     static_cast<unsigned long long>(d.seq), d.stamp_s, d.pos.x(), d.pos.y(), d.yaw_deg,
+                     d.old_eval.length_cost, d.new_eval.length_cost, d.old_eval.connector_length, d.new_eval.connector_length,
+                     d.old_eval.heat_cost, d.new_eval.heat_cost, d.old_eval.total_cost, d.new_eval.total_cost, eta,
+                     d.ang_old_new_08, d.ang_old_yaw_08, d.ang_new_yaw_08,
+                     d.ang_old_new_12, d.ang_old_yaw_12, d.ang_new_yaw_12,
+                     d.old_eval.feasible ? 1 : 0, d.old_eval.infeasible_reason.c_str(), d.new_eval.feasible ? 1 : 0,
+                     d.old_corr_feasible ? 1 : 0, d.old_corr_reason.c_str(),
+                     d.attempt0_corr_ok ? 1 : 0, d.attempt0_mppi_ok ? 1 : 0, d.attempt0_valid_samples, d.attempt0_valid_ratio,
+                     refreshed ? 1 : 0, global_replan_reason_.c_str());
+            astar_switch_diag_.active = false;
         }
         if (mpc_debug_enable_)
         {
@@ -3730,13 +4335,8 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         }
 
         const auto dbg = mpc_controller_->getDebugMetrics();
-        const bool no_feasible_trajectory = convex_corridor_result.feasible &&
-                                            !timed_execution_blocked && !mpc_controller_->lastPlanValid();
-        const bool stop_advice = corridor_yield || no_feasible_trajectory;
         const bool step_unavailable = stop_advice || response_execution_blocked ||
                                       !convex_corridor_result.feasible || timed_execution_blocked;
-        const std::string stop_reason = corridor_yield ? "CORRIDOR_YIELD" : no_feasible_trajectory ?
-            (mpc_timed_corridor_enabled_ ? "NO_FEASIBLE_TIMED_TRAJECTORY" : "NO_FEASIBLE_TRAJECTORY") : "OK";
         const std::string step_reason = response_execution_blocked ? execution_stop_reason_ :
             timed_execution_blocked ? "EXECUTION_MODEL_INVALID" : !convex_corridor_result.feasible ?
             ConvexCorridor::failureReasonName(convex_corridor_result.failure_reason) : stop_reason;
@@ -3746,6 +4346,49 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             planning_preview.stamp=planned_frame.enabled?planned_frame.stamp:prediction_epoch;
             planning_preview.receipt=planned_frame.enabled?planned_frame.receipt:prediction_epoch;
             publishCorridorPreviewLocked(&planning_preview);
+            if(timed_corridor_diag_pub_ && timed_corridor_diag_pub_.getNumSubscribers()>0) {
+                const auto& tl=planning_preview.timed;
+                int total_reg=0, comp_layers=0, no_prog=0, dyn_blk=0, oth_fail=0;
+                int l_reg[4]={0,0,0,0};
+                for(size_t li=0;li<tl.layers.size();++li) {
+                    const auto& ly=tl.layers[li];
+                    const int rcnt=static_cast<int>(ly.regions.size());
+                    total_reg+=rcnt;
+                    if(li<4)l_reg[li]=rcnt;
+                    if(ly.complete) {
+                        ++comp_layers;
+                    } else if(ly.failure_reason==ConvexCorridor::FailureReason::NO_PROGRESS) {
+                        ++no_prog;
+                    } else if(ly.failure_reason==ConvexCorridor::FailureReason::DYNAMIC_REFERENCE_BLOCKED) {
+                        ++dyn_blk;
+                    } else if(ly.failure_reason!=ConvexCorridor::FailureReason::NONE) {
+                        ++oth_fail;
+                    }
+                }
+                const auto hc_rel=HumanCaneFootprint::relative(mpc_controller_->footprintConfig(),corridor_pose.z());
+                const bool l0_cont=tl.layer0ContainsFootprint(corridor_pose.head<2>(),hc_rel);
+                const bool full_ok=convex_corridor_result.feasible && tl.allLayersComplete();
+                const auto& tv=mpc_controller_->timedViolationStats();
+                std_msgs::Float64MultiArray td;
+                td.data={
+                    1., ros::Time::now().toSec(), double(total_reg),
+                    tl.elapsed_seconds*1000., dbg.plan_time_ms,
+                    convex_corridor_result.feasible?1.:0., l0_cont?1.:0.,
+                    double(comp_layers), full_ok?1.:0.,
+                    mpc_controller_->hasTimedGoalSection()?1.:0.,
+                    double(mpc_controller_->validTimedGoalSectionLayers()),
+                    double(no_prog), double(dyn_blk), double(oth_fail),
+                    double(l_reg[0]), double(l_reg[1]), double(l_reg[2]), double(l_reg[3]),
+                    first_step_turn_deg, mpc_controller_->collisionWitness().valid?1.:0.,
+                    plan_valid?1.:0.,
+                    std::isfinite(dbg.executed_total_cost)?dbg.executed_total_cost:-1.,
+                    double(tv.steps), double(tv.violated_steps),
+                    std::isfinite(tv.penalty_sum)?tv.penalty_sum:0.,
+                    std::isfinite(tv.max_step_penalty)?tv.max_step_penalty:0.,
+                    std::isfinite(tv.first_step_penalty)?tv.first_step_penalty:0.
+                };
+                timed_corridor_diag_pub_.publish(td);
+            }
         }
         const double display_age=mpc_timed_corridor_enabled_ && planned_frame.enabled?
             (prediction_epoch-planned_frame.stamp).toSec():-1.;
@@ -3755,8 +4398,13 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         publishHumanResponseLocked(step_reason);
         if (step_unavailable)
         {
-            mpc_controller_->resetWarmStart();
-            if(stop_advice) {
+            mpc_controller_->resetWarmStart(stop_advice ? stop_reason.c_str() : step_reason.c_str());
+            if(stop_recovery_holding) {
+                ROS_INFO_THROTTLE(0.2, "[MPC] STOP reason=%s trigger=%s recovery=%d/%d valid=%.2f",
+                                  stop_reason.c_str(), mpc_stop_trigger_reason_.c_str(),
+                                  mpc_stop_recovery_count_, std::max(1, mpc_stop_recovery_cycles_),
+                                  dbg.valid_sample_ratio);
+            } else if(stop_advice) {
                 ROS_WARN_THROTTLE(0.5, "[MPC] STOP reason=%s valid=%.2f",
                                   stop_reason.c_str(), dbg.valid_sample_ratio);
             } else {
@@ -3888,6 +4536,9 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         if ((current_pose.head(2) - end_pt_).norm() < global_wp_arrival_radius_)
         {
             mpc_reached_goal_ = true;
+            mpc_stop_active_ = false;
+            mpc_stop_recovery_count_ = 0;
+            mpc_stop_trigger_reason_ = "OK";
             ROS_WARN("[Kinematic MPPI] Reached final goal at (%.2f, %.2f), %d steps",
                      current_pose(0), current_pose(1), mpc_step_count_);
             if (gazebo_sim_)
@@ -4046,11 +4697,11 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         const ros::Time stamp=ros::Time::now();
         // ROS simulation time is discrete. FSM and execution callbacks can
         // share a tick; publish one authoritative plant pose for that stamp.
-        if(planner_==3 && simulation_ && !gazebo_sim_ && ros::Time::isSimTime() &&
+        if((planner_==3 || kin_lfpc_sim_execution_) && simulation_ && !gazebo_sim_ && ros::Time::isSimTime() &&
            stamp==last_sim_odom_stamp_)return;
         last_sim_odom_stamp_=stamp;
         Eigen::Vector3d com = (gazebo_sim_ || planner_ == 4) ? odom_pos_ : lfpc_model_->getCOMPos();
-        Eigen::Vector3d vel = (planner_ == 4 || timed_sim_execution_) ? odom_vel_ : lfpc_model_->getNextIterState();
+        Eigen::Vector3d vel = (planner_ == 4 || timed_sim_execution_ || kin_lfpc_sim_execution_) ? odom_vel_ : lfpc_model_->getNextIterState();
         double theta = (gazebo_sim_ || planner_ == 4) ? start_state_(2) : lfpc_model_->getNextIterState()(2);
 
         nav_msgs::Odometry odom;

@@ -141,8 +141,6 @@ bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_
         if(!execution_root_.sampleControlledStep(execution_control_,t,state))return finish("EXECUTION_MODEL_INVALID");
         samples.push_back({state.getCOMPos(),state.getNextIterState().z(),t});
     }
-    const auto shape=mpc_controller_->robotFootprintAt(V::Zero(),0.);
-    TimedPedestrianCollision dynamic_check;
     // Rebuild geometry from this accepted observation. The grid used for the
     // social force includes the same local planning domain as normal FIRI.
     std::vector<TimedPedestrianCollision::Obstacle> obstacles;
@@ -186,7 +184,9 @@ bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_
             if((s.position.head<2>()-remainder.back()).norm()>=1e-9)remainder.push_back(s.position.head<2>());
         ConvexCorridor builder;
         auto config=convex_corridor_->getConfig();
-        config.footprint=mpc_controller_->footprintConfig();config.root_yaw=current_yaw;
+        config.footprint=mpc_controller_->footprintConfig();
+        if(mpc_point_corridor_enabled_)config.footprint.enabled=false;
+        config.root_yaw=current_yaw;
         builder.setConfig(config);
         rebuilt=builder.buildStatic(remainder,social_grid,currentPedestrianPolygonsLocked(ros::Time::now()),&support_foot);
         if(!rebuilt.feasible) {
@@ -195,7 +195,6 @@ bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_
             return finish("INVALID_STATIC_CORRIDOR");
         }
     }
-    if(!dynamic_check.bind(obstacles,shape))return finish("DYNAMIC_DATA_INVALID");
     const auto& corridor=rebuild?rebuilt:execution_corridor_;
     auto in_corridor=[&](const V& p) {
         return p.allFinite() && (!window || window->bounds.contains(p)) &&
@@ -216,6 +215,9 @@ bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_
     }
     const auto authorized=ros::Time::now();
     if(!authorizePedestrianFrameLocked(frame,authorized))return finish("DYNAMIC_DATA_INVALID");
+    if(admission_only)return true;
+    TimedPedestrianCollision dynamic_check;
+    if(!dynamic_check.bind(obstacles,mpc_controller_->robotFootprintAt(V::Zero(),0.)))return finish("DYNAMIC_DATA_INVALID");
     const double age=frame.enabled && mpc_controller_->timedCollisionEnabled()?(authorized-frame.stamp).toSec():0.;
     for(const auto& s:samples) {
         const double future=std::max(0.,s.phase-target);
@@ -224,7 +226,6 @@ bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_
             execution_phase_,duration,future);
         break;
     }
-    if(admission_only)return true;
     lfpc_model_->copyState(executed);execution_phase_=target;
     odom_pos_=executed.getCOMPos();odom_vel_=executed.getNextIterState();
     if(target>=duration-1e-12) {
@@ -266,15 +267,163 @@ bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_
     return finish("OK");
 }
 
+void PlannerManager::clearKinExecutionLocked() {
+    kin_control_seq_.clear();
+    kin_control_idx_ = 0;
+    if (kin_lfpc_sim_execution_) {
+        execution_active_ = false;
+        execution_phase_ = 0.0;
+    }
+}
+
+bool PlannerManager::startNextKinStepLocked(const ros::Time& now) {
+    if (!kin_lfpc_sim_execution_ || !lfpc_model_ || kin_control_idx_ >= kin_control_seq_.size())
+        return false;
+    execution_root_.copyState(*lfpc_model_);
+    execution_control_ = kin_control_seq_[kin_control_idx_++];
+    execution_phase_ = 0.0;
+    execution_clock_ = now;
+    execution_active_ = true;
+    return true;
+}
+
+void PlannerManager::finishKinArrivalLocked() {
+    have_target_ = false;
+    sim_path_.clear();
+    kin_control_seq_.clear();
+    kin_control_idx_ = 0;
+    execution_active_ = false;
+    execution_phase_ = 0.0;
+    if (lfpc_model_) {
+        const Eigen::Vector3d com = lfpc_model_->getCOMPos();
+        const double yaw = lfpc_model_->getNextIterState()(2);
+        const char next_leg = lfpc_model_->getSupportFeet();
+        const char prev_leg = (next_leg == LEFT_LEG) ? RIGHT_LEG : LEFT_LEG;
+        lfpc_model_->reset(Eigen::Vector3d(0.0, 0.0, yaw), com, prev_leg, 0);
+        odom_pos_ = lfpc_model_->getCOMPos();
+        odom_vel_ = Eigen::Vector3d(0.0, 0.0, yaw);
+        start_state_(0) = odom_pos_(0);
+        start_state_(1) = odom_pos_(1);
+        start_state_(2) = yaw;
+    }
+    publishSimOdom(true);
+    ROS_WARN("Reach the destination");
+    changeFSMExecState(WAIT_TARGET);
+}
+
+bool PlannerManager::advanceKinExecutionLocked(const ros::Time& now) {
+    if (!execution_active_ || !lfpc_model_) return false;
+    const auto began = std::chrono::steady_clock::now();
+    const double previous_phase = execution_phase_;
+    const double duration = execution_root_.stepDuration();
+    const double elapsed = (now - execution_clock_).toSec();
+    const double delta = std::max(0.0, std::min(0.04, elapsed));
+    const double target = std::min(duration, execution_phase_ + delta);
+    auto publish_diag = [&](bool held) {
+        if (execution_diag_pub_) {
+            std_msgs::Float64MultiArray m;
+            std_msgs::MultiArrayDimension d;
+            d.label = "lfpc_execution_v1;0=version,1=epoch,2=phase,3=duration,4=advance,5=stopped,6=generation,7=validation_seconds";
+            d.size = d.stride = 8;
+            m.layout.dim.push_back(d);
+            m.data = {1.0, now.toSec(), execution_phase_, duration,
+                      held ? 0.0 : execution_phase_ - previous_phase,
+                      held ? 1.0 : 0.0, 0.0,
+                      std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count()};
+            execution_diag_pub_.publish(m);
+        }
+    };
+    if (now.isZero() || elapsed < 0.0 || duration <= 0.0) {
+        execution_clock_ = now;
+        publishSimOdom(true);
+        publish_diag(true);
+        return false;
+    }
+    LFPC executed;
+    if (!execution_root_.sampleControlledStep(execution_control_, target, executed)) {
+        execution_clock_ = now;
+        execution_active_ = false;
+        publishSimOdom(true);
+        publish_diag(true);
+        return false;
+    }
+    lfpc_model_->copyState(executed);
+    execution_phase_ = target;
+    execution_clock_ = now;
+    odom_pos_ = executed.getCOMPos();
+    odom_vel_ = executed.getNextIterState();
+    const double yaw = executed.getNextIterState()(2);
+    if (target >= duration - 1e-12) {
+        const auto state = executed.getState();
+        odom_vel_.x() = state(0);
+        odom_vel_.y() = state(1);
+        odom_vel_.z() = yaw;
+        execution_active_ = false;
+    }
+    start_state_(0) = odom_pos_(0);
+    start_state_(1) = odom_pos_(1);
+    start_state_(2) = yaw;
+    publishSimOdom(false);
+    publish_diag(false);
+    return true;
+}
+
 void PlannerManager::executionCallback(const ros::TimerEvent&) {
-    std::lock_guard<std::mutex> fsm_lock(fsmMutex_);
+    std::unique_lock<std::mutex> fsm_lock(fsmMutex_, std::defer_lock);
+    if (kin_lfpc_sim_execution_) {
+        if (!fsm_lock.try_lock()) {
+            // Keep stationary odometry heartbeat alive while synchronous WPG/WPG-P search runs,
+            // preserving real search latency and zero movement without tripping bridge TF watchdog.
+            std::lock_guard<std::mutex> lock(dynObsMutex_);
+            if (simulation_ && !gazebo_sim_ && planner_ == 2 && have_odom_ && lfpc_model_) {
+                publishSimOdom(true);
+            }
+            return;
+        }
+        bool request_replan = false;
+        {
+            std::lock_guard<std::mutex> lock(dynObsMutex_);
+            if (!simulation_ || gazebo_sim_ || planner_ != 2 ||
+                exec_state_ != EXEC_TRAJ || !have_odom_ || !have_target_)
+                return;
+            const ros::Time now = ros::Time::now();
+            if (execution_active_) {
+                advanceKinExecutionLocked(now);
+            }
+            const Eigen::Vector2d odom_pt(odom_pos_(0), odom_pos_(1));
+            const double dis2end = (odom_pt - end_pt_).norm();
+            if (dis2end <= global_wp_arrival_radius_) {
+                finishKinArrivalLocked();
+                return;
+            }
+            if (!execution_active_) {
+                const double dis2start = (odom_pt - start_pt_).norm();
+                const bool seq_exhausted = kin_control_idx_ >= kin_control_seq_.size();
+                const bool periodic_replan =
+                    (dis2end >= no_replan_thresh_) && (dis2start >= replan_thresh_);
+                if (!seq_exhausted && !periodic_replan) {
+                    startNextKinStepLocked(now);
+                } else {
+                    request_replan = true;
+                }
+            }
+        }
+        if (request_replan) {
+            if (!callKinodynamicAstarPlan()) {
+                changeFSMExecState(REPLAN_TRAJ);
+            }
+        }
+        return;
+    }
+    fsm_lock.lock();
     bool request_plan=false;
     {
         std::lock_guard<std::mutex> lock(dynObsMutex_);
         if(!timed_sim_execution_ || !simulation_ || gazebo_sim_ || planner_!=3 ||
             exec_state_!=MPC_STEP || !initial_route_active_ || !have_target_)return;
         if(execution_active_)advanceExecutionLocked(ros::Time::now());
-        request_plan=!execution_active_;
+        // While stopped, only the 10 Hz FSM may advance the recovery streak.
+        request_plan=!execution_active_ && !mpc_stop_active_;
     }
     if(request_plan) {
         if(mpcSimStep()) {

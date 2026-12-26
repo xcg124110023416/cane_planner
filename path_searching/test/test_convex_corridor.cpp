@@ -17,7 +17,7 @@ TEST(Firi, SignedClearanceOfOneCertifiedRegion) {
     square.static_feasible = false;
     EXPECT_EQ(-std::numeric_limits<double>::infinity(), C::clearance(square, V::Zero()));
 }
-TEST(Firi, DenseStraight) {Path dense;for(int i=0;i<=500;++i)dense.push_back(V(1+i*.02,3));C::Config c;c.max_regions=600;auto a=run({V(1,3),V(11,3)},grid()),b=run(dense,grid(),c);good(a);good(b);EXPECT_LE(a.segments.size(),4u);EXPECT_LE(b.segments.size(),4u);std::cout<<"straight raw=10/500 final="<<a.segments.size()<<"/"<<b.segments.size()<<" seconds="<<a.elapsed_seconds<<"/"<<b.elapsed_seconds<<'\n';}
+TEST(Firi, DenseStraight) {Path dense;for(int i=0;i<=500;++i)dense.push_back(V(1+i*.02,3));C::Config c;c.max_regions=600;auto a=run({V(1,3),V(11,3)},grid()),b=run(dense,grid(),c);good(a);good(b);EXPECT_LE(a.segments.size(),7u);EXPECT_LE(b.segments.size(),7u);std::cout<<"straight raw=10/500 final="<<a.segments.size()<<"/"<<b.segments.size()<<" seconds="<<a.elapsed_seconds<<"/"<<b.elapsed_seconds<<'\n';}
 TEST(Firi, Corners) {for(auto&p:std::vector<Path>{{V(1,1),V(1,5),V(11,5)},{V(1,1),V(5,5),V(10,1)},{V(1,1),V(4,1),V(4,5),V(8,5),V(8,1),V(11,1)}}){auto r=run(p,grid());good(r);EXPECT_GT(r.min_overlap_area,0.);EXPECT_GE(r.min_overlap_depth,1e-6);}}
 TEST(Firi, WholeCellDetour) {auto g=grid();for(int y=6;y<17;++y)for(int x=20;x<24;++x)g.blocked[y*48+x]=1;auto r=run({V(1,2),V(4,2),V(4,5),V(8,5),V(11,2)},g);good(r);for(auto&s:r.segments){for(int y=6;y<17;++y)for(int x=20;x<24;++x){bool sep=false;for(auto&h:s.halfspaces){double gap=1e9;for(auto&p:Path{V(x*.25,y*.25),V((x+1)*.25,y*.25),V((x+1)*.25,(y+1)*.25),V(x*.25,(y+1)*.25)})gap=std::min(gap,h.normal.dot(p)-h.offset);sep|=gap>=.002-1e-7;}EXPECT_TRUE(sep);}}std::cout<<"detour seconds="<<r.elapsed_seconds<<" regions="<<r.segments.size()<<std::endl;}
 TEST(Firi, NearWallNarrow) {auto g=grid();for(int y=0;y<24;++y)if(y<10||y>=13)for(int x=0;x<48;++x)g.blocked[y*48+x]=1;good(run({V(1,2.65),V(11,2.65)},g));}
@@ -112,7 +112,7 @@ TEST(FiriAdaptive, DenseAndSparseUseCoverageRatherThanEveryEdge) {
     C::Config c;c.adaptive_sampling=true;c.footprint.enabled=true;
     Path dense;for(int i=0;i<=500;++i)dense.push_back(V(1+i*.02,3));
     const auto a=run({V(1,3),V(11,3)},grid(),c),b=run(dense,grid(),c);
-    good(a);good(b);EXPECT_LE(a.generated_regions,6);EXPECT_LE(b.generated_regions,6);
+    good(a);good(b);EXPECT_LE(a.generated_regions,8);EXPECT_LE(b.generated_regions,8);
     EXPECT_EQ(a.generated_regions,b.generated_regions);
     for(const auto& p:dense) {
         EXPECT_TRUE(std::any_of(b.segments.begin(),b.segments.end(),[&](const C::Segment& r){return C::contains(r,p);}));
@@ -180,72 +180,223 @@ TEST(FiriAdaptive, ForwardReferenceCannotStallBetweenSideObstacles) {
             [&](const C::Segment& r){return C::contains(r,p);}));
     }
 }
-TEST(TimeLayeredCorridor, DenseReferenceKeepsFirstThreeBoundedSegments) {
+TEST(TimeLayeredCorridor, DenseReferenceKeepsFirstThreeBoundedSegmentsAndReducesRedundancy) {
     Path path;
     for(int i=0;i<=45;++i)path.emplace_back(1.+.13*i,3.);
     C generator;
-    const auto preview=generator.buildTimeLayers(path,grid(),{},3,1.,10,.28);
-    ASSERT_EQ(4u,preview.reference.size());
+    const auto preview=generator.buildTimeLayers(path,grid(),{},5,1.,8,.35);
+    ASSERT_EQ(6u,preview.reference.size());
     EXPECT_EQ(path.front(),preview.reference.front());
-    EXPECT_NEAR(4.,preview.reference.back().x(),1e-9);
+    EXPECT_NEAR(6.,preview.reference.back().x(),1e-9);
     for(size_t i=1;i<preview.reference.size();++i)
         EXPECT_NEAR(1.,(preview.reference[i]-preview.reference[i-1]).norm(),1e-9);
-    ASSERT_EQ(5u,preview.layers.size());
+    ASSERT_EQ(4u,preview.layers.size());
     EXPECT_NEAR(2.8,preview.layers.back().end,1e-9);
+    EXPECT_TRUE(preview.allLayersComplete());
+    size_t total_regions=0;
     for(size_t i=0;i<preview.layers.size();++i) {
         const auto& layer=preview.layers[i];
-        EXPECT_NEAR(.56*i,layer.start,1e-9);
-        EXPECT_NEAR(.56*(i+1),layer.end,1e-9);
-        ASSERT_EQ(3u,layer.cells.size());
-        for(const auto& cell:layer.cells)good(cell);
+        EXPECT_NEAR(.7*i,layer.start,1e-9);
+        EXPECT_NEAR(.7*(i+1),layer.end,1e-9);
+        EXPECT_TRUE(layer.feasible);
+        EXPECT_TRUE(layer.complete);
+        EXPECT_EQ(C::FailureReason::NONE,layer.failure_reason);
+        EXPECT_NEAR(5.,layer.covered_length,1e-6);
+        ASSERT_FALSE(layer.regions.empty());
+        // Adaptive coverage (local_radius=1.5 m) reduces redundant regions compared with 5 fixed segments.
+        EXPECT_LE(layer.regions.size(),4u);
+        EXPECT_NEAR(0.,layer.regions.front().s0,1e-9);
+        EXPECT_NEAR(5.,layer.regions.back().s1,1e-6);
+        for(size_t k=1;k<layer.regions.size();++k)
+            EXPECT_NEAR(layer.regions[k-1].s1,layer.regions[k].s0,1e-9);
+        total_regions+=layer.regions.size();
+    }
+    const auto spatial=preview.spatialUnion();
+    good(spatial);
+    EXPECT_TRUE(spatial.complete);
+    EXPECT_EQ(total_regions,spatial.segments.size());
+    EXPECT_EQ(static_cast<int>(total_regions),spatial.generated_regions);
+}
+
+TEST(TimeLayeredCorridor, SingleRegionCoversFullShortReference) {
+    const Path path{V(2.,3.),V(2.8,3.),V(3.4,3.)};
+    C generator;
+    const auto preview=generator.buildTimeLayers(path,grid(),{},5,1.,4,.35);
+    ASSERT_EQ(4u,preview.layers.size());
+    EXPECT_TRUE(preview.allLayersComplete());
+    for(const auto& layer : preview.layers) {
+        ASSERT_EQ(1u,layer.regions.size());
+        EXPECT_TRUE(layer.complete);
+        EXPECT_NEAR(0.,layer.regions.front().s0,1e-9);
+        EXPECT_NEAR(1.4,layer.regions.front().s1,1e-6);
+        EXPECT_NEAR(1.4,layer.covered_length,1e-6);
     }
 }
 
-TEST(TimeLayeredCorridor, ShortcutKeepsAStaticCorner) {
-    auto map=grid();map.blocked[12*48+12]=1;
+TEST(TimeLayeredCorridor, BentReferenceCoversContinuouslyWithoutSkipping) {
+    auto map=grid();
+    map.blocked[12*48+12]=1;
     const Path path{V(2.8,3.1),V(2.8,3.4),V(3.4,3.4),V(3.4,3.1)};
     C generator;
     const auto preview=generator.buildTimeLayers(path,map,{},3,1.,1,.28);
     ASSERT_EQ(path,preview.reference);
     ASSERT_EQ(1u,preview.layers.size());
-    for(const auto& cell:preview.layers.front().cells)good(cell);
+    const auto& layer=preview.layers.front();
+    ASSERT_TRUE(layer.feasible);
+    ASSERT_TRUE(layer.complete);
+    ASSERT_FALSE(layer.regions.empty());
+    // Dense check along every edge of the bent polyline: zero uncovered gaps.
+    for(size_t e=0;e+1<path.size();++e) {
+        for(int k=0;k<=40;++k) {
+            const V pt=path[e]+(path[e+1]-path[e])*(k/40.);
+            EXPECT_TRUE(std::any_of(layer.regions.begin(),layer.regions.end(),
+                [&](const C::Segment& r){return C::contains(r,pt,1e-6);}));
+        }
+    }
+    const auto spatial=preview.spatialUnion();
+    good(spatial);
+    EXPECT_TRUE(spatial.complete);
 }
 
-TEST(TimeLayeredCorridor, CrossingClosesOnlyOneCellAndItReopens) {
+TEST(TimeLayeredCorridor, DifferentLayersProduceDifferentRegionCountsAndKeepCertifiedPrefix) {
+    // Pedestrian crosses the middle of the reference path during layer 1 (0.4-0.8 s),
+    // leaving layer 0 and layer 2 unobstructed.
     const Path path{V(1.,3.),V(2.,3.),V(3.,3.),V(4.,3.)};
     const C::MovingPolygon pedestrian{{V(2.4,2.3),V(2.6,2.3),V(2.6,2.5),V(2.4,2.5)},V(0.,1.)};
     C generator;
     const auto preview=generator.buildTimeLayers(path,grid(),{pedestrian},3,1.,3,.4);
     ASSERT_EQ(path,preview.reference);
     ASSERT_EQ(3u,preview.layers.size());
-    const auto& crossing=preview.layers[1];
-    ASSERT_EQ(3u,crossing.cells.size());
-    ASSERT_EQ(1u,crossing.swept_obstacles.size());
-    auto& swept=crossing.swept_obstacles.front();
-    ASSERT_EQ(4u,swept.size());
-    EXPECT_NEAR(.12,C::polygonArea(swept),1e-9);
-    good(crossing.cells[0]);
-    EXPECT_FALSE(crossing.cells[1].feasible);
-    EXPECT_EQ(C::FailureReason::DYNAMIC_REFERENCE_BLOCKED,crossing.cells[1].failure_reason);
-    good(crossing.cells[2]);
-    good(preview.layers.front().cells[1]);
-    good(preview.layers.back().cells[1]);
+    const auto& l0=preview.layers[0];
+    const auto& l1=preview.layers[1];
+    const auto& l2=preview.layers[2];
+    ASSERT_EQ(1u,l1.swept_obstacles.size());
+    EXPECT_NEAR(.12,C::polygonArea(l1.swept_obstacles.front()),1e-9);
+    // Layer 0 and layer 2 cover the entire 3 m path cleanly.
+    EXPECT_TRUE(l0.complete);
+    EXPECT_TRUE(l2.complete);
+    // Layer 1 is dynamically blocked mid-path: retains certified prefix up to the blockage, never falls back.
+    EXPECT_TRUE(l1.feasible);
+    EXPECT_FALSE(l1.complete);
+    EXPECT_GT(l1.covered_length,0.5);
+    EXPECT_LT(l1.covered_length,2.0);
+    EXPECT_TRUE(l1.failure_reason==C::FailureReason::DYNAMIC_REFERENCE_BLOCKED ||
+                l1.failure_reason==C::FailureReason::NO_PROGRESS ||
+                l1.failure_reason==C::FailureReason::NUMERICAL_FAILURE)
+        << C::failureReasonName(l1.failure_reason);
+    EXPECT_TRUE(l1.failure_position_valid);
+    // Spatial union still covers the entire reference path geometrically via layers 0 and 2.
+    const auto spatial=preview.spatialUnion();
+    good(spatial);
+    EXPECT_TRUE(spatial.complete);
+    EXPECT_NEAR(3.,spatial.covered_length,1e-6);
+
+    // Also test a lateral pedestrian that constricts only one time layer so layers have different region counts.
+    const C::MovingPolygon lateral{{V(2.3,3.25),V(2.7,3.25),V(2.7,3.65),V(2.3,3.65)},V(0.,-1.8)};
+    const auto varied=generator.buildTimeLayers(path,grid(),{lateral},3,1.,4,.35);
+    ASSERT_EQ(4u,varied.layers.size());
+    bool has_diff=false;
+    for(size_t i=1;i<varied.layers.size();++i)
+        if(varied.layers[i].regions.size()!=varied.layers[0].regions.size())has_diff=true;
+    EXPECT_TRUE(has_diff);
 }
 
-TEST(TimeLayeredCorridor, SpatialUnionIncludesRootFromALaterLayer) {
+TEST(TimeLayeredCorridor, FirstLayerFirstRegionProtectsHumanCaneFootprint) {
+    C generator;
+    auto cfg=generator.getConfig();
+    cfg.footprint.enabled=true;
+    cfg.footprint.body_radius=.25;
+    cfg.footprint.cane_length=.65;
+    cfg.footprint.front_radius=.12;
+    cfg.footprint.margin=.03;
+    cfg.root_yaw=0.25;
+    generator.setConfig(cfg);
+    const Path path{V(2.,3.),V(3.,3.),V(4.,3.),V(5.,3.)};
+    const auto preview=generator.buildTimeLayers(path,grid(),{},3,1.,4,.35);
+    ASSERT_EQ(4u,preview.layers.size());
+    ASSERT_FALSE(preview.layers.front().regions.empty());
+    const auto rel=cane_planner::HumanCaneFootprint::relative(cfg.footprint,cfg.root_yaw);
+    EXPECT_TRUE(C::containsFootprint(preview.layers.front().regions.front(),path.front(),rel,1e-6));
+    EXPECT_TRUE(preview.layer0ContainsFootprint(path.front(),rel));
+}
+
+TEST(TimeLayeredCorridor, NoProgressTerminatesWithoutLoopOrFixedFallback) {
+    // Two symmetric obstacles meet in a V-wedge right ahead of seed (2.0, 3.0):
+    // each obstacle stays > clearance away from (2.0, 3.0) so FIRI/MVIE succeeds
+    // in the open rear half-space, while their separating planes pinch forward
+    // progress along +x to <= 1e-7, deterministically triggering NO_PROGRESS.
+    C generator;
+    const auto cfg=generator.getConfig();
+    const Path path{V(2.,3.),V(3.,3.),V(4.,3.)};
+    const double tip_x=2.0+cfg.clearance+1e-9;
+    const C::MovingPolygon upper{{V(tip_x,3.0+1e-4),V(tip_x+.5,3.0+1e-4),V(tip_x+.5,3.6),V(tip_x,3.6)},V::Zero()};
+    const C::MovingPolygon lower{{V(tip_x,2.4),V(tip_x+.5,2.4),V(tip_x+.5,3.0-1e-4),V(tip_x,3.0-1e-4)},V::Zero()};
+    const auto preview=generator.buildTimeLayers(path,grid(),{upper,lower},2,1.,2,.35);
+    ASSERT_EQ(2u,preview.layers.size());
+    for(const auto& layer : preview.layers) {
+        EXPECT_FALSE(layer.complete);
+        EXPECT_TRUE(layer.regions.empty());
+        EXPECT_FALSE(layer.feasible);
+        EXPECT_EQ(C::FailureReason::NO_PROGRESS,layer.failure_reason)
+            << C::failureReasonName(layer.failure_reason);
+        EXPECT_TRUE(layer.failure_position_valid);
+        EXPECT_NEAR(0.,layer.failure_s,1e-9);
+    }
+    const auto spatial=preview.spatialUnion();
+    EXPECT_FALSE(spatial.feasible);
+    EXPECT_EQ(C::FailureReason::NO_PROGRESS,spatial.failure_reason)
+        << C::failureReasonName(spatial.failure_reason);
+}
+
+TEST(TimeLayeredCorridor, SpatialUnionIncludesRootFromALaterLayerAndHandlesEmptyLayer) {
     const Path path{V(2.,3.),V(3.,3.)};
     const C::MovingPolygon pedestrian{{V(1.9,2.95),V(2.1,2.95),V(2.1,3.05),V(1.9,3.05)},V(0.,-1.)};
     C generator;
     const auto preview=generator.buildTimeLayers(path,grid(),{pedestrian},1,1.,2,.4);
     ASSERT_EQ(2u,preview.layers.size());
-    EXPECT_FALSE(preview.layers.front().cells.front().feasible);
-    good(preview.layers.back().cells.front());
+    EXPECT_FALSE(preview.layers.front().feasible);
+    EXPECT_TRUE(preview.layers.front().regions.empty());
+    EXPECT_TRUE(preview.layers.back().feasible);
+    EXPECT_TRUE(preview.layers.back().complete);
+    EXPECT_FALSE(preview.allLayersComplete());
     const auto spatial=preview.spatialUnion();
     good(spatial);
     EXPECT_TRUE(spatial.complete);
     EXPECT_DOUBLE_EQ(1.,spatial.covered_length);
+    EXPECT_EQ(preview.layers.back().regions.size(),spatial.segments.size());
     EXPECT_TRUE(std::any_of(spatial.segments.begin(),spatial.segments.end(),
         [&](const C::Segment& segment){return C::contains(segment,path.front());}));
+}
+
+TEST(TimeLayeredCorridor, SpatialUnionChecksGeometricCoverageAcrossNonAlignedLayers) {
+    // Construct two layers manually where layer 0 covers [0, 1.6] in 1 region,
+    // layer 1 is empty, and layer 2 covers [1.4, 3.0] in 1 region.
+    auto makeBox=[](double x0,double x1,double y0,double y1) {
+        C::Segment s;
+        s.center=V(.5*(x0+x1),.5*(y0+y1));
+        s.halfspaces={{V(1,0),x1},{V(-1,0),-x0},{V(0,1),y1},{V(0,-1),-y0}};
+        s.vertices={V(x0,y0),V(x1,y0),V(x1,y1),V(x0,y1)};
+        s.static_feasible=true;
+        return s;
+    };
+    C::TimeLayers tl;
+    tl.reference={V(0.,0.),V(1.,0.),V(2.,0.),V(3.,0.)};
+    C::TimeLayer l0; l0.start=0.; l0.end=.7; l0.regions={makeBox(-1.,1.6,-1.,1.)}; l0.feasible=true; l0.covered_length=1.6;
+    C::TimeLayer l1; l1.start=.7; l1.end=1.4; l1.failure_reason=C::FailureReason::DYNAMIC_REFERENCE_BLOCKED;
+    C::TimeLayer l2; l2.start=1.4; l2.end=2.1; l2.regions={makeBox(1.4,3.5,-1.,1.)}; l2.feasible=true; l2.covered_length=0.;
+    tl.layers={l0,l1,l2};
+    const auto u=tl.spatialUnion();
+    EXPECT_TRUE(u.feasible);
+    EXPECT_TRUE(u.complete);
+    EXPECT_NEAR(3.,u.covered_length,1e-9);
+    EXPECT_EQ(2u,u.segments.size());
+
+    // Leave a genuine uncovered gap [1.6, 1.8]: spatial union must NOT claim complete.
+    tl.layers[2].regions={makeBox(1.8,3.5,-1.,1.)};
+    const auto u_gap=tl.spatialUnion();
+    EXPECT_TRUE(u_gap.feasible);
+    EXPECT_FALSE(u_gap.complete);
+    EXPECT_NEAR(1.6,u_gap.covered_length,1e-7);
 }
 
 int main(int argc,char**argv){testing::InitGoogleTest(&argc,argv);return RUN_ALL_TESTS();}

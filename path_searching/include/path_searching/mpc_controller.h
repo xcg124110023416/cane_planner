@@ -34,6 +34,9 @@ public:
         double max_al = 0.4;
         double min_al = 0.05;
         double max_aw = 0.15;
+        bool horizon_turn_limit_enable = true;
+        double max_turn_deg = 45.0; // shared with execution layer mpc/first_step_turn_limit_deg
+        bool dual_center_sampling_enable = false;
 
         // Cost weights
         double w_steer = 0.5;
@@ -52,14 +55,16 @@ public:
 
         // Warm-start nominal
         double nominal_al = 0.25;
-        double nominal_aw = 0.1; // LFPC bias; ~0.415 m steady lateral foot spacing at launch timing
+        double nominal_aw = 0.1; // LFPC bias; ~0.536 m steady lateral foot spacing at launch timing
 
         bool timed_collision_enable = true;
         bool timed_rollout_reject = false;
-        bool timed_corridor_footprint_check = false;
         double timed_corridor_violation_weight = 6.;
         double timed_goal_balance_weight = 1.;
         double timed_robot_radius = 0.25;
+        bool unified_corridor_penalty_enable = false;
+        double unified_corridor_penalty_weight = 3.0;
+        double unified_corridor_penalty_eps = 0.02;
         HumanCaneFootprint::Config footprint;
 
     };
@@ -102,13 +107,33 @@ public:
     };
     struct OptimizationEvidence {
         int horizon=0, samples_per_iteration=0, iterations=0;
-        int evaluated=0, valid=0, weighted_checks=0, weighted_rejects=0, selected_steps=0;
+        int evaluated=0, valid=0, feasible=0, weighted_checks=0, weighted_rejects=0, selected_steps=0;
         bool reroll_valid=false, selected_terminal=false;
         double effective_samples=0.;
         std::vector<double> best_verified_costs;
         std::vector<double> weighted_costs;
         std::vector<PassingIteration> passing_iterations;
         int output_passing_mode = 0;
+        double raw_first_step_mean_rad = std::numeric_limits<double>::quiet_NaN();
+        double clamped_first_step_mean_rad = std::numeric_limits<double>::quiet_NaN();
+        bool used_warm_start = false;
+        ControlSequence initial_mean;
+        bool dual_center_used = false;
+        ControlSequence secondary_initial_mean;
+        int dual_a_valid = 0, dual_b_valid = 0;
+        double dual_a_best_cost = std::numeric_limits<double>::infinity();
+        double dual_b_best_cost = std::numeric_limits<double>::infinity();
+        bool dual_center_a_feasible = false, dual_center_b_feasible = false;
+        bool dual_opposite_dirs = false;
+        bool dual_iter0_weighted_rejected = false;
+        std::vector<int> iteration_valid_counts;
+        std::vector<int> iteration_feasible_counts;
+        std::vector<double> iteration_effective_samples;
+        std::vector<double> iteration_feasible_weight_sums;
+        std::vector<double> iteration_max_weights;
+        std::vector<double> iteration_weighted_first_step_rad;
+        std::vector<int> iteration_weighted_accepted;
+        double selected_first_step_rad = std::numeric_limits<double>::quiet_NaN();
     };
     const OptimizationEvidence& optimizationEvidence() const { return optimization_evidence_; }
     const ControlSequence& getBestControls() const { return best_controls_; }
@@ -126,23 +151,46 @@ public:
     void setParam(ros::NodeHandle &nh);
     void init();
     void reset();
-    void resetWarmStart();
+    void resetWarmStart(const char* reason = "UNSPECIFIED");
+    bool hasWarmStart() const { return warm_start_.size() == size_t(cfg_.horizon_steps); }
+    bool dualCenterSamplingEnabled() const { return cfg_.dual_center_sampling_enable; }
     // Seed a missing proposal from current geometry; preserve a retained sequence.
     // plan() fully revalidates this proposal and never assumes it is safe.
     bool seedReference(const LFPC& base,const std::vector<Eigen::Vector2d>& reference);
+    // Compute a secondary reference-seeded center for dual-center iteration-0 sampling
+    // without overwriting warm_start_. Cleared automatically after plan().
+    bool setSecondaryReferenceSeed(const LFPC& base, const std::vector<Eigen::Vector2d>& reference);
+    void clearSecondaryReferenceSeed() { secondary_center_.clear(); }
     void setCollision(const CollisionDetection::Ptr &col);
     void setConvexCorridor(const std::vector<ConvexCorridor::Segment> &segments);
     void setTimedCorridor(const ConvexCorridor::TimeLayers& corridor);
     void setTimedGoalSection(const ConvexCorridor::TimeLayers& corridor,
-                             double lookahead, const Eigen::Vector2d& final_goal, double final_radius);
+                             double lookahead, const Eigen::Vector2d& final_goal, double final_radius,
+                             bool point_only = false);
+    bool hasTimedGoalSection() const { return !goal_intervals_.empty(); }
+    bool hasTimedGoalPoint() const { return goal_point_only_; }
+    struct TimedViolationStats {
+        int steps = 0;
+        int violated_steps = 0;
+        double penalty_sum = 0.;
+        double max_step_penalty = 0.;
+        double first_step_penalty = 0.;
+    };
+    const TimedViolationStats& timedViolationStats() const { return last_timed_violation_; }
+    int validTimedGoalSectionLayers() const {
+        int count = 0;
+        for (const auto& iv : goal_intervals_)
+            if (std::isfinite(iv.lo) && std::isfinite(iv.hi) && iv.lo <= iv.hi) ++count;
+        return count;
+    }
     void clearConvexCorridor();
     bool setTimedPedestrians(const std::vector<TimedPedestrianCollision::Obstacle>& obstacles,
                              double observation_age);
     void clearTimedPedestrians();
-    // Recheck the root and admitted step at the actual execution epoch.
-    // Full-horizon rejection also rechecks the forecast suffix in legacy mode.
-    // In reporting mode, overlap preserves the plan and updates the witness.
-    bool revalidateTimedPath(double observation_age, bool reject_overlap = true);
+    // Walking revalidates the support interval. STOP recovery also needs the
+    // overlap witness. Strict callers reject overlaps in the checked interval.
+    enum class AdmissionMode { Walking, StopRecovery, Strict };
+    bool revalidateTimedPath(double observation_age, AdmissionMode mode = AdmissionMode::Strict);
     // Predicted wait capped by the corridor horizon, or zero to keep normal admission.
     double timedCorridorYieldDuration(double execution_delay) const;
     const TimedPedestrianCollision& timedCollision() const { return timed_collision_; }
@@ -192,30 +240,50 @@ private:
     };
     std::vector<CorridorWindow> corridor_windows_;
     std::vector<ConvexCorridor::BoundaryEdge> corridor_boundary_;
+    std::vector<ConvexCorridor::Segment> spatial_union_regions_;
+    std::vector<ConvexCorridor::BoundaryEdge> spatial_union_boundary_;
     struct GoalInterval {
         double start, end, lo, hi;
     };
     std::vector<GoalInterval> goal_intervals_;
+    bool goal_point_only_ = false;
     Eigen::Vector2d goal_section_center_ = Eigen::Vector2d::Zero();
     Eigen::Vector2d goal_section_forward_ = Eigen::Vector2d::Zero();
 
     struct Rollout {
-        bool valid=false, terminal=false;
+        bool valid=false, spatial_feasible=false, terminal=false;
         int steps=0;
+        int timed_violation_steps=0;
         size_t first_step_samples=0;
         double cost=std::numeric_limits<double>::infinity();
+        double timed_penalty_sum=0.;
+        double unified_penalty_sum=0.;
+        double max_step_timed_penalty=0.;
+        double first_step_timed_penalty=0.;
+        double diag_steer_cost=0., diag_dapi_cost=0., diag_goal_dist_cost=0., diag_goal_bal_cost=0., diag_timed_cost=0.;
+        int diag_reject_code=0; // 0=none, 1=foot_corridor, 2=com_corridor, 3=other
         std::vector<Eigen::Vector3d> path;
         std::vector<double> times;
         std::vector<double> yaws;
     };
+    TimedViolationStats last_timed_violation_;
     OptimizationEvidence optimization_evidence_;
     ros::Publisher optimization_pub_;
     void publishOptimizationEvidence();
-    ControlSequence warm_start_, best_controls_;
+    ControlSequence warm_start_, secondary_center_, best_controls_;
     std::mt19937 rng_{0};
     std::normal_distribution<double> normal_dist_{0.,1.};
+    std::uniform_real_distribution<double> uniform_dist_{0.,1.};
+    bool buildReferenceSeed(const LFPC& base, const std::vector<Eigen::Vector2d>& reference,
+                            ControlSequence& proposal) const;
+    bool horizonTurnLimitActive() const;
+    double maxTurnRad() const;
+    double boundTurn(double angle) const;
     std::vector<ControlSequence> sampleSequences(const ControlSequence& mean,
                                                 const ControlSequence& incumbent);
+    std::vector<ControlSequence> sampleDualCenterSequences(const ControlSequence& mean_a,
+                                                           const ControlSequence& mean_b,
+                                                           size_t& split_a);
     std::vector<double> computeWeights(const std::vector<double>& costs) const;
     ControlSequence weightedUpdate(const std::vector<ControlSequence>& samples,
                                    const std::vector<double>& weights) const;
@@ -226,15 +294,21 @@ private:
                                         const std::vector<int>& modes) const;
     Rollout rolloutSequence(const LFPC& base, const ControlSequence& controls,
                             const Eigen::Vector3d& goal, const Eigen::Vector2d* final_goal,
-                            double final_radius, std::vector<Footstep>* footsteps = nullptr);
-    bool timedFootprintFree(const Rollout& rollout);
+                            double final_radius, std::vector<Footstep>* footsteps = nullptr,
+                            bool allow_spatial_violation = false);
     bool advance(LFPC& state, double action, std::vector<Eigen::Vector3d>& path,
                  double& elapsed, double& step_timed_penalty,
                  std::vector<double>* times = nullptr, std::vector<double>* yaws = nullptr,
-                 std::vector<Footstep>* footsteps = nullptr, double* clearance = nullptr);
-    bool corridorFree(const Eigen::Vector2d& position, double time, double* violation = nullptr,
-                      const HumanCaneFootprint::Polygon* footprint = nullptr) const;
-    double timedCorridorPenalty(const Eigen::Vector2d& position, double time) const;
+                 std::vector<Footstep>* footsteps = nullptr, double* clearance = nullptr,
+                 bool allow_spatial_violation = false, bool* step_spatial_feasible = nullptr,
+                 double* step_unified_penalty = nullptr);
+    bool corridorFree(const Eigen::Vector2d& position, double time, double* violation = nullptr) const;
+    bool timeCoveredByCorridor(double time) const;
+    double spatialUnionDistance(const Eigen::Vector2d& position, bool* inside = nullptr) const;
+    double unifiedTipViolation(const Eigen::Vector2d& position, double time) const;
+    enum class TimedPoint { Com, Foot, CaneTip };
+    double timedCorridorPenalty(const Eigen::Vector2d& position, double time,
+                                TimedPoint point = TimedPoint::Com) const;
     struct GoalSectionScore {
         double distance = 0.;
         double imbalance = 0.;

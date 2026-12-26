@@ -606,37 +606,98 @@ ConvexCorridor::Result ConvexCorridor::buildPrefix(const Poly&path,const Grid&gr
     return build(path,grid,dynamic,true);
 }
 
+bool ConvexCorridor::TimeLayers::allLayersComplete() const {
+    if (layers.empty()) return false;
+    return std::all_of(layers.begin(), layers.end(),
+                       [](const TimeLayer& layer) { return layer.complete; });
+}
+
+bool ConvexCorridor::TimeLayers::layer0ContainsFootprint(const V& root, const Polygon& relative) const {
+    if (layers.empty() || layers.front().regions.empty() || !root.allFinite()) return false;
+    const auto& regs = layers.front().regions;
+    if (std::any_of(regs.begin(), regs.end(), [&](const Segment& seg) {
+            return containsFootprint(seg, root, relative, 1e-6);
+        })) {
+        return true;
+    }
+    if (relative.size() >= 3 &&
+        containsFootprintInUnion(regs, unionBoundary(regs), root, relative)) {
+        return true;
+    }
+    return false;
+}
+
 ConvexCorridor::Result ConvexCorridor::TimeLayers::spatialUnion() const {
     Result result;
-    const Result* first_uncovered_cell = nullptr;
-    bool prefix_complete = true;
-    for (size_t i=0; i+1<reference.size(); ++i) {
-        bool covered = false;
-        const Result* failed_cell = nullptr;
-        for (const auto& layer : layers) {
-            if (i>=layer.cells.size()) continue;
-            const auto& cell=layer.cells[i];
-            result.has_dynamic_input |= cell.has_dynamic_input;
-            if (cell.feasible && !cell.segments.empty()) {
-                result.segments.insert(result.segments.end(),cell.segments.begin(),cell.segments.end());
-                result.generated_regions += cell.generated_regions;
-                covered |= cell.complete;
-            } else if (!failed_cell) {
-                failed_cell = &cell;
+    result.has_dynamic_input = has_dynamic_input;
+    const TimeLayer* first_failed_layer = nullptr;
+    for (const auto& layer : layers) {
+        if (!layer.swept_obstacles.empty()) result.has_dynamic_input = true;
+        for (const auto& region : layer.regions) {
+            if (region.static_feasible && region.halfspaces.size() >= 3 && region.center.allFinite()) {
+                result.segments.push_back(region);
+                ++result.generated_regions;
             }
         }
-        if (prefix_complete && !covered) {
-            prefix_complete = false;
-            first_uncovered_cell = failed_cell;
-            result.truncation_reason = failed_cell ? failed_cell->failure_reason : FailureReason::OUTPUT_CERTIFICATE;
+        if (!first_failed_layer && !layer.complete && layer.failure_reason != FailureReason::NONE) {
+            first_failed_layer = &layer;
         }
-        if (prefix_complete) result.covered_length += (reference[i+1]-reference[i]).norm();
     }
     result.feasible = !result.segments.empty();
-    result.complete = result.feasible && prefix_complete;
-    if (!result.feasible) {
-        if (first_uncovered_cell) result = *first_uncovered_cell;
-        else result.failure_reason = FailureReason::INVALID_INPUT;
+    if (result.feasible && reference.size() >= 2) {
+        bool prefix_complete = true;
+        double covered_length = 0.;
+        for (size_t e = 0; e + 1 < reference.size(); ++e) {
+            const V d = reference[e + 1] - reference[e];
+            const double len = d.norm();
+            if (len <= 1e-12) continue;
+            std::vector<std::pair<double, double>> intervals;
+            intervals.reserve(result.segments.size());
+            for (const auto& r : result.segments) {
+                double a = 0., b = 1.;
+                const V p = reference[e] - r.center;
+                for (const auto& h : r.halfspaces) {
+                    const double room = (h.offset - h.normal.dot(r.center)) - h.normal.dot(p) + 1e-8;
+                    const double slope = h.normal.dot(d);
+                    if (slope > 0.) b = std::min(b, room / slope);
+                    else if (slope < 0.) a = std::max(a, room / slope);
+                    else if (room < 0.) { a = 1.; b = 0.; break; }
+                    if (a > b) break;
+                }
+                if (a <= b) intervals.emplace_back(a, b);
+            }
+            std::sort(intervals.begin(), intervals.end());
+            double covered = 0.;
+            bool found = false;
+            for (const auto& iv : intervals) {
+                if (iv.first > covered + 1e-10) break;
+                covered = std::max(covered, iv.second);
+                found = true;
+            }
+            if (!found || covered < 1. - 1e-10) {
+                if (found) covered_length += len * std::max(0., std::min(1., covered));
+                prefix_complete = false;
+                break;
+            }
+            covered_length += len;
+        }
+        result.covered_length = covered_length;
+        result.complete = prefix_complete;
+        if (!prefix_complete) {
+            result.truncation_reason = first_failed_layer
+                ? first_failed_layer->failure_reason
+                : FailureReason::OUTPUT_CERTIFICATE;
+        }
+    } else if (!result.feasible) {
+        if (first_failed_layer) {
+            result.failure_reason = first_failed_layer->failure_reason;
+            result.failure_s = first_failed_layer->failure_s;
+            result.failure_position = first_failed_layer->failure_position;
+            result.failure_position_valid = first_failed_layer->failure_position_valid;
+            result.diagnostics = first_failed_layer->diagnostics;
+        } else {
+            result.failure_reason = FailureReason::INVALID_INPUT;
+        }
     }
     result.elapsed_seconds = elapsed_seconds;
     return result;
@@ -660,6 +721,7 @@ ConvexCorridor::TimeLayers ConvexCorridor::buildTimeLayers(const Poly& path, con
            obstacle.hull.size()>32 || std::any_of(obstacle.hull.begin(),obstacle.hull.end(),[](const V& point){
                return !point.allFinite() || point.cwiseAbs().maxCoeff()>1e4;
            }))return out;
+    out.has_dynamic_input = !obstacles.empty();
     const auto began=Clock::now();
     const auto end=began+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(cfg_.max_seconds));
 
@@ -729,15 +791,23 @@ ConvexCorridor::TimeLayers ConvexCorridor::buildTimeLayers(const Poly& path, con
 
     const size_t segments=out.reference.size()-1;
     if(segments==0) {out.reference.clear();return out;}
+    std::vector<double> arc;
+    arc.reserve(out.reference.size());
+    arc.push_back(0.);
+    for(size_t j=0;j<segments;++j)arc.push_back(arc.back()+(out.reference[j+1]-out.reference[j]).norm());
+    const double total_length=arc.back();
+    if(total_length<=1e-9) {out.reference.clear();return out;}
+
     auto settings=cfg_;
     settings.adaptive_sampling=false;
-    ConvexCorridor builder;
-    const int layers=std::min(5,prediction_steps);
+    const int layers=std::min(4,prediction_steps);
     for(int index=0;index<layers;++index) {
         // Group whole MPPI steps while preserving the end of the prediction horizon.
         const int first_step=index*prediction_steps/layers;
         const int last_step=(index+1)*prediction_steps/layers;
-        TimeLayer layer{first_step*step_time,last_step*step_time,{}, {}};
+        TimeLayer layer;
+        layer.start=first_step*step_time;
+        layer.end=last_step*step_time;
         for(const auto& obstacle:obstacles) {
             Poly points;
             for(const auto& vertex:obstacle.hull) {
@@ -764,17 +834,76 @@ ConvexCorridor::TimeLayers ConvexCorridor::buildTimeLayers(const Poly& path, con
             }
             layer.swept_obstacles.push_back(std::move(hull));
         }
-        for(size_t i=0;i<segments;++i) {
-            settings.max_seconds=std::chrono::duration<double>(end-Clock::now()).count();
-            if(settings.max_seconds<=0.) {
-                Result budget;budget.failure_reason=FailureReason::BUDGET;layer.cells.push_back(std::move(budget));
-                continue;
+
+        // Pure adaptive convex coverage per time layer (Na Algorithm 3):
+        // start at s=0, inflate at r(s), advance to farthest continuously covered
+        // arc length along the common reference polyline, and repeat without
+        // endpoint compensation or fixed-segment fallback.
+        double pos=0.;
+        int count=0;
+        double attempt_s=0.;
+        V attempt_pos=out.reference.front();
+        Diagnostics last_diag;
+        try {
+            while(pos<total_length-1e-8) {
+                deadline(end);
+                require(++count<=settings.max_regions,FailureReason::BUDGET);
+                const size_t e=std::min(
+                    segments-1,
+                    static_cast<size_t>(std::upper_bound(arc.begin(),arc.end(),pos)-arc.begin()-1));
+                const double edge_len=arc[e+1]-arc[e];
+                const V seed=edge_len>1e-12
+                    ? (out.reference[e]+(out.reference[e+1]-out.reference[e])*((pos-arc[e])/edge_len)).eval()
+                    : out.reference[e];
+                attempt_s=pos;
+                attempt_pos=seed;
+                Poly root;
+                if(index==0 && layer.regions.empty() && cfg_.footprint.enabled) {
+                    root=HumanCaneFootprint::world(cfg_.footprint,out.reference.front(),cfg_.root_yaw);
+                }
+                last_diag=Diagnostics();
+                Segment reg=inflate(grid,seed,seed,settings,end,last_diag,layer.swept_obstacles,root);
+                double finish=pos;
+                for(size_t j=e;j<segments;++j) {
+                    const V d=out.reference[j+1]-out.reference[j];
+                    const double len=arc[j+1]-arc[j];
+                    if(len<=1e-12) {finish=arc[j+1];continue;}
+                    const double start=std::max(0.,std::min(1.,(finish-arc[j])/len));
+                    double hi=1.;
+                    for(const auto& h:reg.halfspaces) {
+                        const double slope=h.normal.dot(d);
+                        const double room=h.offset-h.normal.dot(out.reference[j]);
+                        require(room-start*slope>=-1e-7,FailureReason::OUTPUT_CERTIFICATE);
+                        if(slope>0.) hi=std::min(hi,room/slope);
+                    }
+                    if(hi<1.-1e-10) {
+                        finish=std::max(finish,arc[j]+len*hi);
+                        break;
+                    }
+                    finish=arc[j+1];
+                }
+                require(finish>pos+1e-7,FailureReason::NO_PROGRESS);
+                reg.s0=pos;
+                reg.s1=finish;
+                layer.regions.push_back(std::move(reg));
+                layer.covered_length=finish;
+                pos=finish;
             }
-            const Poly seed{out.reference[i],out.reference[i+1]};
-            settings.max_segment_length=std::max(.001,(seed.back()-seed.front()).norm());
-            settings.footprint.enabled=cfg_.footprint.enabled && index==0 && i==0;
-            builder.setConfig(settings);
-            layer.cells.push_back(builder.buildStatic(seed,grid,layer.swept_obstacles));
+            layer.feasible=!layer.regions.empty();
+            layer.complete=layer.feasible && (layer.covered_length>=total_length-1e-8);
+            if(layer.complete) {
+                layer.failure_reason=FailureReason::NONE;
+                layer.failure_position_valid=false;
+                layer.diagnostics=Diagnostics();
+            }
+        } catch(const Failure& f) {
+            layer.feasible=!layer.regions.empty();
+            layer.complete=false;
+            layer.failure_reason=f.reason;
+            layer.failure_s=attempt_s;
+            layer.failure_position=attempt_pos;
+            layer.failure_position_valid=true;
+            layer.diagnostics=last_diag;
         }
         out.layers.push_back(std::move(layer));
     }

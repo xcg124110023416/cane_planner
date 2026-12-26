@@ -29,7 +29,7 @@ public:
         std::vector<uint8_t> blocked;
     };
     struct Config {
-        double local_radius = 3., clearance = .002;
+        double local_radius = 1.5, clearance = .002;
         double max_segment_length = 1.;
         double max_seconds = .5;
         int iterations = 4, optimizer_iterations = 150, max_regions = 100;
@@ -116,15 +116,28 @@ public:
         Eigen::Vector2d velocity; // hull is already translated to time zero
     };
     struct TimeLayer {
-        double start, end;
+        double start = 0., end = 0.;
         std::vector<Polygon> swept_obstacles;
-        std::vector<Result> cells; // indexed by spatial segment
+        // Certified adaptive convex regions covering a continuous prefix of reference.
+        // Each Segment carries its own arc-length interval [s0, s1].
+        std::vector<Segment> regions;
+        double covered_length = 0.;
+        bool feasible = false;
+        bool complete = false;
+        FailureReason failure_reason = FailureReason::NONE;
+        double failure_s = 0.;
+        Eigen::Vector2d failure_position = Eigen::Vector2d::Zero();
+        bool failure_position_valid = false;
+        Diagnostics diagnostics;
     };
     struct TimeLayers {
         Polygon reference;
         std::vector<TimeLayer> layers;
         double elapsed_seconds = 0.;
+        bool has_dynamic_input = false;
         Result spatialUnion() const;
+        bool allLayersComplete() const;
+        bool layer0ContainsFootprint(const Eigen::Vector2d& root, const Polygon& relative) const;
     };
     TimeLayers buildTimeLayers(const Polygon& path, const Grid&, const std::vector<MovingPolygon>&,
                                int max_segments, double max_length, int prediction_steps, double step_time) const;

@@ -64,6 +64,10 @@ public:
         nh.setParam("mpc/nominal_aw",0.); // Historical straight-line transaction fixtures.
         nh.setParam("mpc/timed_collision_enable",true);
         nh.setParam("mpc/timed_rollout_reject",false);
+        // These historical transactions exercise the execution-only turn guard
+        // and isolate pedestrian overlap from the support-foot rejection path.
+        nh.setParam("mpc/horizon_turn_limit_enable",false);
+        m.mpc_point_corridor_enabled_=false;
         m.initial_route_active_ = true; // existing step fixtures model an already activated route
         m.simulation_ = true;
         m.gazebo_sim_ = false;
@@ -177,9 +181,25 @@ public:
         start->pose.pose.orientation=tf::createQuaternionMsgFromYaw(yaw);m.startCallback(start);
     }
     static void initializePlant(PlannerManager& m) {m.mpcSimInit();m.publishSimOdom();}
+    static double stepDuration(PlannerManager& m) {return m.execution_root_.stepDuration();}
+    static int stepTicks(PlannerManager& m) {return static_cast<int>(std::ceil(stepDuration(m)/.02));}
     static LFPC expectedSample(PlannerManager& m,double phase) {LFPC value;m.execution_root_.sampleControlledStep(m.execution_control_,phase,value);return value;}
     static void clipExecutionCorridor(PlannerManager& m,double xmax) {
         for(auto& region:m.execution_corridor_.segments)region.halfspaces.push_back({Eigen::Vector2d(1,0),xmax});
+    }
+    static void stopPolicy(PlannerManager& m,double limit_deg,int recovery_cycles) {
+        m.mpc_first_step_turn_limit_deg_=limit_deg;
+        m.mpc_stop_recovery_cycles_=recovery_cycles;
+    }
+    static bool stopActive(const PlannerManager& m) {return m.mpc_stop_active_;}
+    static int stopRecoveryCount(const PlannerManager& m) {return m.mpc_stop_recovery_count_;}
+    static void sharpTurnGoal(PlannerManager& m) {
+        m.global_waypoints_={Eigen::Vector2d(0,0),Eigen::Vector2d(0,2),Eigen::Vector2d(0,4)};
+        m.global_wp_idx_=0;m.end_pt_=Eigen::Vector2d(0,4);m.mpc_sim_goal_=Eigen::Vector3d(0,2,0);
+    }
+    static void straightGoal(PlannerManager& m) {
+        m.global_waypoints_={Eigen::Vector2d(0,0),Eigen::Vector2d(2,0),Eigen::Vector2d(4,0)};
+        m.global_wp_idx_=0;m.end_pt_=Eigen::Vector2d(4,0);m.mpc_sim_goal_=Eigen::Vector3d(2,0,0);
     }
     static void clipExecutionFoot(PlannerManager& m,double xmin) {
         for(auto& region:m.execution_corridor_.segments)region.halfspaces.push_back({Eigen::Vector2d(-1,0),-xmin});
@@ -223,6 +243,16 @@ public:
     static void adaptiveCorridor(PlannerManager& m) {
         auto c=m.convex_corridor_->getConfig();c.adaptive_sampling=true;
         m.convex_corridor_->setConfig(c);m.corridor_planning_length_=8.;
+    }
+    static bool hasReadyCandidate(const PlannerManager& m) { return static_cast<bool>(m.global_route_ready_); }
+    static void completedJob(PlannerManager& m, const std::vector<Eigen::Vector2d>& path) {
+        PlannerManager::GlobalRouteResult r;
+        r.revision = m.global_route_revision_; r.dynamic = m.pedestrians_enabled_;
+        r.stamp = m.pedestrian_header_.stamp; r.receipt = m.pedestrian_receipt_; r.requested = ros::Time::now();
+        r.search.path = path; r.search.status = Astar::RecoveryStatus::FOUND; r.search.seconds = 0.001;
+        std::promise<PlannerManager::GlobalRouteResult> p;
+        p.set_value(std::move(r));
+        m.global_route_job_ = p.get_future();
     }
     static void candidate(PlannerManager& m,const std::vector<Eigen::Vector2d>& path) {
         m.global_route_ready_.reset(new PlannerManager::GlobalRouteResult);
@@ -279,7 +309,22 @@ public:
     static void receive(PlannerManager& m,const onboard_detector::DynamicObstacles::Ptr& msg) {m.dynamicObstaclesCallback(msg);}
     static ConvexCorridor::Result corridor(PlannerManager&m) {
         std::lock_guard<std::mutex> lock(m.dynObsMutex_);
-        return m.updateAndPublishConvexCorridorLocked(m.lfpc_model_->getCOMPos());
+        Eigen::Vector3d pose=m.lfpc_model_->getCOMPos();
+        pose.z()=m.lfpc_model_->getNextIterState()(2);
+        return m.updateAndPublishConvexCorridorLocked(pose);
+    }
+    static void pointCorridor(PlannerManager& m, bool enabled) { m.mpc_point_corridor_enabled_ = enabled; }
+    static void keepWarmStartOnReplan(PlannerManager& m, bool enabled) { m.mpc_keep_warm_start_on_replan_ = enabled; }
+    static void suppressPeriodicSearch(PlannerManager& m, double dt_sec) {
+        const auto now = ros::Time::now();
+        m.last_global_replan_ = now;
+        m.next_global_replan_ = now + ros::Duration(dt_sec);
+    }
+    static ConvexCorridor::Result timedCorridor(PlannerManager& m, ConvexCorridor::TimeLayers& layers) {
+        std::lock_guard<std::mutex> lock(m.dynObsMutex_);
+        Eigen::Vector3d pose=m.lfpc_model_->getCOMPos();
+        pose.z()=m.lfpc_model_->getNextIterState()(2);
+        return m.updateAndPublishConvexCorridorLocked(pose, nullptr, nullptr, ros::Time(), &layers);
     }
     static void callbackEntry(PlannerManager&m,std::function<void()> hook) {m.pedestrian_callback_entry_test_hook_=std::move(hook);}
     static ros::Time receipt(PlannerManager&m) {std::lock_guard<std::mutex> lock(m.dynObsMutex_);return m.pedestrian_receipt_;}
@@ -332,8 +377,9 @@ protected:
     PlannerManager manager_{3};
     std::vector<nav_msgs::Odometry> odom_;
     std::vector<bool> stops_;
+    std::vector<std::string> reasons_;
     std::vector<int> best_actions_;
-    ros::Subscriber odom_sub_, stop_sub_, best_sub_;
+    ros::Subscriber odom_sub_, stop_sub_, reason_sub_, best_sub_;
 
     void SetUp() override
     {
@@ -342,19 +388,23 @@ protected:
             [this](const nav_msgs::Odometry::ConstPtr& msg) { odom_.push_back(*msg); });
         stop_sub_ = nh_.subscribe<std_msgs::Bool>("stop", 20,
             [this](const std_msgs::Bool::ConstPtr& msg) { stops_.push_back(msg->data); });
+        reason_sub_ = nh_.subscribe<std_msgs::String>("reason", 20,
+            [this](const std_msgs::String::ConstPtr& msg) { reasons_.push_back(msg->data); });
         best_sub_ = nh_.subscribe<visualization_msgs::Marker>("best", 20,
             [this](const visualization_msgs::Marker::ConstPtr& msg) {
                 best_actions_.push_back(msg->action);
             });
         const auto deadline = ros::WallTime::now() + ros::WallDuration(3.0);
         while ((odom_sub_.getNumPublishers() == 0 || stop_sub_.getNumPublishers() == 0 ||
-                best_sub_.getNumPublishers() == 0) && ros::WallTime::now() < deadline)
+                reason_sub_.getNumPublishers() == 0 || best_sub_.getNumPublishers() == 0) &&
+               ros::WallTime::now() < deadline)
         {
             ros::spinOnce();
             ros::WallDuration(0.005).sleep();
         }
         ASSERT_EQ(1u, odom_sub_.getNumPublishers());
         ASSERT_EQ(1u, stop_sub_.getNumPublishers());
+        ASSERT_EQ(1u, reason_sub_.getNumPublishers());
         ASSERT_EQ(1u, best_sub_.getNumPublishers());
     }
 
@@ -391,8 +441,9 @@ protected:
     void waitForDecision(size_t count,bool stop)
     {
         const auto end=ros::WallTime::now()+ros::WallDuration(2.);
-        while(stops_.size()<count && ros::WallTime::now()<end){ros::spinOnce();ros::WallDuration(.005).sleep();}
+        while((stops_.size()<count || reasons_.size()<count) && ros::WallTime::now()<end){ros::spinOnce();ros::WallDuration(.005).sleep();}
         ASSERT_EQ(count,stops_.size());EXPECT_EQ(stop,stops_.back());
+        ASSERT_EQ(count,reasons_.size());
         waitForOdom(count);
     }
     void waitForWithheldStep(size_t count)
@@ -1071,26 +1122,29 @@ TEST_F(SimOdomTest, ResponseDelayWalksBeforeCueAndTurnsOnlyAtLaterSupportBoundar
     SimOdomTestAccess::timedSetup(manager_,nh_);SimOdomTestAccess::responseSetup(manager_,nh_);
     SimOdomTestAccess::diagonalGoal(manager_);
     const auto initial=SimOdomTestAccess::model(manager_).getCOMPos();
-    for(int step=0;step<3;++step) {
+    const double duration=SimOdomTestAccess::model(manager_).stepDuration();
+    const int ticks=static_cast<int>(std::ceil(duration/.02));
+    const double period=ticks*.02;
+    for(int step=0;step<2;++step) {
         SimOdomTestAccess::step(manager_);ASSERT_TRUE(SimOdomTestAccess::executing(manager_));
         const auto control=SimOdomTestAccess::executionControl(manager_);
-        if(step<2)EXPECT_NEAR(0.,control.z(),1e-12);
+        if(step==0)EXPECT_NEAR(0.,control.z(),1e-12);
         else {
             EXPECT_EQ(1u,SimOdomTestAccess::response(manager_).selected().sequence);
             EXPECT_GT(std::abs(control.z()),.05);
         }
-        for(int tick=1;tick<=14;++tick) {
-            ros::Time::setNow(ros::Time(epoch+step*.28+tick*.02));
-            auto expected=SimOdomTestAccess::expectedSample(manager_,tick*.02);
+        for(int tick=1;tick<=ticks;++tick) {
+            ros::Time::setNow(ros::Time(epoch+step*period+tick*.02));
+            auto expected=SimOdomTestAccess::expectedSample(manager_,std::min(duration,tick*.02));
             ASSERT_TRUE(SimOdomTestAccess::execute(manager_));
             EXPECT_TRUE(expected.getCOMPos().isApprox(SimOdomTestAccess::model(manager_).getCOMPos(),1e-10));
-            if(step<2)EXPECT_NEAR(0.,SimOdomTestAccess::model(manager_).getNextIterState().z(),1e-12);
+            if(step==0) { EXPECT_NEAR(0.,SimOdomTestAccess::model(manager_).getNextIterState().z(),1e-12); }
         }
         EXPECT_FALSE(SimOdomTestAccess::executing(manager_));
         EXPECT_NE(initial,SimOdomTestAccess::model(manager_).getCOMPos());
     }
     const auto& response=SimOdomTestAccess::response(manager_);
-    EXPECT_EQ(1u,response.applied().sequence);EXPECT_NEAR(.58,response.appliedAt()-response.applied().issued,1e-9);
+    EXPECT_EQ(1u,response.applied().sequence);EXPECT_NEAR(period+.02,response.appliedAt()-response.applied().issued,1e-9);
     EXPECT_EQ(0u,SimOdomTestAccess::responseGuards(manager_));
 }
 TEST_F(SimOdomTest, ZeroResponseDelayUsesNominalFirstControlWithoutMovingAtAdmission)
@@ -1137,7 +1191,7 @@ TEST_F(SimOdomTest, ResponseRebuildsForActualActionAndStillRejectsBlockedActualM
     SimOdomTestAccess::responseSetup(manager_,nh_);SimOdomTestAccess::diagonalGoal(manager_);
     SimOdomTestAccess::step(manager_);ASSERT_TRUE(SimOdomTestAccess::executing(manager_));
     // The actual straight step has its own certificate, despite a turning nominal plan.
-    auto end=SimOdomTestAccess::expectedSample(manager_,.28);
+    auto end=SimOdomTestAccess::expectedSample(manager_,SimOdomTestAccess::stepDuration(manager_));
     EXPECT_TRUE(SimOdomTestAccess::executionContains(manager_,end.getCOMPos().head<2>()));
     SimOdomTestAccess::block(manager_,end.getCOMPos().head<2>());
     const auto before=StaticMpcTestAccess::state(SimOdomTestAccess::model(manager_));
@@ -1202,7 +1256,7 @@ TEST_F(SimOdomTest, ExecutionUsesFutureHullForPedestriansButOnlyComAndFootForCon
 {
     ros::Time::setNow(ros::Time(709));SimOdomTestAccess::timedSetup(manager_,nh_);
     SimOdomTestAccess::step(manager_);ASSERT_TRUE(SimOdomTestAccess::executing(manager_));
-    auto future=SimOdomTestAccess::expectedSample(manager_,.28);
+    auto future=SimOdomTestAccess::expectedSample(manager_,SimOdomTestAccess::stepDuration(manager_));
     auto& controller=SimOdomTestAccess::controller(manager_);
     const auto root=SimOdomTestAccess::humanShape(manager_);
     const auto hull=controller.robotFootprintAt(future.getCOMPos().head<2>(),future.getNextIterState().z());
@@ -1262,7 +1316,10 @@ TEST_F(SimOdomTest, BlockedReferenceCannotFreezeSafeRemainingStepOrNextRoute)
     SimOdomTestAccess::reference(manager_,retained);
     const Eigen::Vector2d obstacle=actual.head<2>()+Eigen::Vector2d(0,.9);
     SimOdomTestAccess::block(manager_,obstacle);
-    ASSERT_FALSE(SimOdomTestAccess::corridor(manager_).feasible);
+    const auto prefix=SimOdomTestAccess::corridor(manager_);
+    ASSERT_TRUE(prefix.feasible);
+    ASSERT_FALSE(prefix.complete);
+    EXPECT_EQ(ConvexCorridor::FailureReason::REFERENCE_OCCUPIED,prefix.truncation_reason);
     ros::Time::setNow(ros::Time(714.10));ASSERT_TRUE(SimOdomTestAccess::execute(manager_));
     EXPECT_NE(revision,SimOdomTestAccess::executionRevision(manager_));
     EXPECT_NEAR(.10,SimOdomTestAccess::phase(manager_),1e-9);
@@ -1272,7 +1329,8 @@ TEST_F(SimOdomTest, BlockedReferenceCannotFreezeSafeRemainingStepOrNextRoute)
     auto expected=SimOdomTestAccess::expectedSample(manager_,.10);
     EXPECT_EQ(expected.getCOMPos(),SimOdomTestAccess::model(manager_).getCOMPos());
     EXPECT_FALSE(SimOdomTestAccess::executionContains(manager_,obstacle));
-    for(int i=6;i<=14;++i) {
+    const int ticks=SimOdomTestAccess::stepTicks(manager_);
+    for(int i=6;i<=ticks;++i) {
         ros::Time::setNow(ros::Time(714.+.02*i));ASSERT_TRUE(SimOdomTestAccess::execute(manager_));
     }
     ASSERT_FALSE(SimOdomTestAccess::executing(manager_));
@@ -1296,7 +1354,7 @@ TEST_F(SimOdomTest, ActualRemainingStepBlockerPreservesPhaseAndResumesAfterClear
     const auto actual=SimOdomTestAccess::model(manager_).getCOMPos();
     const auto foot=SimOdomTestAccess::model(manager_).getFootPosition();
     const auto phase=SimOdomTestAccess::phase(manager_);
-    auto endpoint=SimOdomTestAccess::expectedSample(manager_,.28);
+    auto endpoint=SimOdomTestAccess::expectedSample(manager_,SimOdomTestAccess::stepDuration(manager_));
     const Eigen::Vector2d obstacle=endpoint.getCOMPos().head<2>();
     SimOdomTestAccess::block(manager_,obstacle);
     ros::Time::setNow(ros::Time(715.10));EXPECT_FALSE(SimOdomTestAccess::execute(manager_));
@@ -1317,7 +1375,7 @@ TEST_F(SimOdomTest, ExecutionRejectsFootOutsideUnionWithFreeMap)
     ros::Time::setNow(ros::Time(712));SimOdomTestAccess::timedSetup(manager_,nh_);
     SimOdomTestAccess::step(manager_);ASSERT_TRUE(SimOdomTestAccess::executing(manager_));
     const auto initial=SimOdomTestAccess::model(manager_).getCOMPos();
-    auto future=SimOdomTestAccess::expectedSample(manager_,.28);
+    auto future=SimOdomTestAccess::expectedSample(manager_,SimOdomTestAccess::stepDuration(manager_));
     ASSERT_LT(future.getFootPosition().x(),initial.x());
     SimOdomTestAccess::clipExecutionFoot(manager_,.5*(initial.x()+future.getFootPosition().x()));
     ros::Time::setNow(ros::Time(712.02));EXPECT_FALSE(SimOdomTestAccess::execute(manager_));
@@ -1335,6 +1393,8 @@ TEST_F(SimOdomTest, RemainingStepRebuildRetriesAfterPedestrianClearsSupportFoot)
 {
     ros::Time::setNow(ros::Time(716));
     ros::NodeHandle config(nh_,"remaining_step_rebuild");
+    // Keep the initial rollout inside the fixture's 2 m reference before blocking the foot.
+    config.setParam("mpc/horizon_steps",3);
     config.setParam("mpc/nominal_al",.4);
     config.setParam("mpc/nominal_aw",0.);
     SimOdomTestAccess::timedSetup(manager_,config);
@@ -1343,18 +1403,19 @@ TEST_F(SimOdomTest, RemainingStepRebuildRetriesAfterPedestrianClearsSupportFoot)
     SimOdomTestAccess::receive(manager_,frame(ros::Time::now()));
     SimOdomTestAccess::step(manager_);
     ASSERT_TRUE(SimOdomTestAccess::executing(manager_));
-    for(int i=1;i<=6;++i) {
+    const double before_end=SimOdomTestAccess::stepDuration(manager_)-.005;
+    for(int i=1;.04*i<before_end;++i) {
         ros::Time::setNow(ros::Time(716.+.04*i));
         ASSERT_TRUE(SimOdomTestAccess::execute(manager_));
     }
-    ros::Time::setNow(ros::Time(716.275));
+    ros::Time::setNow(ros::Time(716.+before_end));
     ASSERT_TRUE(SimOdomTestAccess::execute(manager_));
     const auto phase=SimOdomTestAccess::phase(manager_);
     const auto actual=SimOdomTestAccess::model(manager_).getCOMPos();
     const auto foot=SimOdomTestAccess::model(manager_).getFootPosition();
     const auto revision=SimOdomTestAccess::executionRevision(manager_);
     const auto state=StaticMpcTestAccess::state(SimOdomTestAccess::model(manager_));
-    ASSERT_NEAR(.275,phase,1e-9);
+    ASSERT_NEAR(before_end,phase,1e-9);
     ASSERT_GT((actual.head<2>()-foot).norm(),.4);
 
     SimOdomTestAccess::block(manager_,Eigen::Vector2d(.85,.75));
@@ -1363,14 +1424,14 @@ TEST_F(SimOdomTest, RemainingStepRebuildRetriesAfterPedestrianClearsSupportFoot)
     blocker->size[0].x=blocker->size[0].y=.04;
     blocker->velocity[0].x=0.;
     SimOdomTestAccess::receive(manager_,blocker);
-    ros::Time::setNow(ros::Time(716.295));
+    ros::Time::setNow(ros::Time(716.+before_end+.02));
     EXPECT_FALSE(SimOdomTestAccess::execute(manager_));
     EXPECT_EQ(revision,SimOdomTestAccess::executionRevision(manager_));
     EXPECT_EQ(state,StaticMpcTestAccess::state(SimOdomTestAccess::model(manager_)));
     EXPECT_DOUBLE_EQ(phase,SimOdomTestAccess::phase(manager_));
 
     SimOdomTestAccess::receive(manager_,frame(ros::Time::now()));
-    ros::Time::setNow(ros::Time(716.315));
+    ros::Time::setNow(ros::Time(716.+before_end+.04));
     ASSERT_TRUE(SimOdomTestAccess::execute(manager_));
     EXPECT_NE(revision,SimOdomTestAccess::executionRevision(manager_));
     EXPECT_TRUE(SimOdomTestAccess::executionContains(manager_,foot));
@@ -1391,7 +1452,7 @@ TEST_F(SimOdomTest, NewStaticCellWithholdsStepAndPedestrianOverlapAllowsProgress
     ros::Time::setNow(ros::Time(702));SimOdomTestAccess::timedSetup(manager_,nh_);
     SimOdomTestAccess::step(manager_);ASSERT_TRUE(SimOdomTestAccess::executing(manager_));
     const auto initial=SimOdomTestAccess::model(manager_).getCOMPos();
-    auto endpoint=SimOdomTestAccess::expectedSample(manager_,.28);
+    auto endpoint=SimOdomTestAccess::expectedSample(manager_,SimOdomTestAccess::stepDuration(manager_));
     SimOdomTestAccess::block(manager_,endpoint.getCOMPos().head<2>());ros::Time::setNow(ros::Time(702.02));
     EXPECT_FALSE(SimOdomTestAccess::execute(manager_));EXPECT_EQ(initial,SimOdomTestAccess::model(manager_).getCOMPos());EXPECT_DOUBLE_EQ(0.,SimOdomTestAccess::phase(manager_));
     // Restore a clear map; independently inject a new accepted pedestrian frame.
@@ -1433,7 +1494,8 @@ TEST_F(SimOdomTest, TimedPlantReachesActualGoalOnlyAfterElapsedStepThenHolds)
     ros::Time::setNow(ros::Time(704));SimOdomTestAccess::timedSetup(manager_,nh_);SimOdomTestAccess::finalStepSetup(manager_);
     SimOdomTestAccess::step(manager_);ASSERT_TRUE(SimOdomTestAccess::executing(manager_));
     EXPECT_FALSE(SimOdomTestAccess::reached(manager_));
-    for(int i=1;i<=16;++i){ros::Time::setNow(ros::Time(704.+i*.02));SimOdomTestAccess::timer(manager_);}
+    const int ticks=SimOdomTestAccess::stepTicks(manager_);
+    for(int i=1;i<=ticks;++i){ros::Time::setNow(ros::Time(704.+i*.02));SimOdomTestAccess::timer(manager_);}
     EXPECT_TRUE(SimOdomTestAccess::reached(manager_));EXPECT_FALSE(SimOdomTestAccess::executing(manager_));
     const auto final=SimOdomTestAccess::model(manager_).getCOMPos();ros::Time::setNow(ros::Time(704.5));SimOdomTestAccess::fsm(manager_);EXPECT_EQ(final,SimOdomTestAccess::model(manager_).getCOMPos());
 }
@@ -1462,7 +1524,7 @@ TEST_F(SimOdomTest, ExecutionDisplayUsesCurrentSourceAgeAndOnlyCheckedRemainingT
         EXPECT_NEAR(hull[0].y(),m.points[0].y,1e-8);
     }
     for(const auto& p:path.poses) {
-        const double tau=(p.header.stamp-path.header.stamp).toSec();EXPECT_GE(tau,0.);EXPECT_LE(tau,.26+1e-9);
+        const double tau=(p.header.stamp-path.header.stamp).toSec();EXPECT_GE(tau,0.);EXPECT_LE(tau,SimOdomTestAccess::stepDuration(manager_)-.02+1e-9);
         auto expected=SimOdomTestAccess::expectedSample(manager_,.02+tau);
         EXPECT_NEAR(expected.getCOMPos().x(),p.pose.position.x,1e-10);EXPECT_NEAR(expected.getCOMPos().y(),p.pose.position.y,1e-10);
     }
@@ -1503,7 +1565,7 @@ TEST_F(SimOdomTest, FullTimedPredictionRemainsVisibleAfterExecutionDisplayUpdate
     ros::Time::setNow(ros::Time(770.02));ASSERT_TRUE(SimOdomTestAccess::execute(manager_));drain();
     std::cout<<"TIMED_DISPLAY full_plan_seconds="<<planned_horizon
              <<" execution_seconds="<<horizon(execution)<<" retained_plan_seconds="<<horizon(plan)<<std::endl;
-    EXPECT_LE(horizon(execution),.26+1e-9);
+    EXPECT_LE(horizon(execution),SimOdomTestAccess::stepDuration(manager_)-.02+1e-9);
     EXPECT_GE(std::max(horizon(execution),horizon(plan)),planned_horizon-1e-9)
         <<"The 20ms execution display must not erase the full pedestrian prediction from RViz";
     if(!plan.markers.empty()) {
@@ -2086,6 +2148,549 @@ TEST_F(SimOdomTest, PoseResetWhileWaitingForNextGoalKeepsStationaryHeartbeat)
         EXPECT_EQ(state,StaticMpcTestAccess::state(SimOdomTestAccess::model(manager_)));
         EXPECT_FALSE(SimOdomTestAccess::active(manager_));
     }
+}
+
+TEST_F(SimOdomTest, FirstStepTurnLimitTriggersStopAndRequiresConsecutiveSafeCyclesToResume)
+{
+    ros::Time::setNow(ros::Time(910));SimOdomTestAccess::timedSetup(manager_,nh_);
+    SimOdomTestAccess::stopPolicy(manager_,45.0,3);
+    SimOdomTestAccess::sharpTurnGoal(manager_);
+    const auto held_state=StaticMpcTestAccess::state(SimOdomTestAccess::model(manager_));
+
+    // Cycle 1: excessive first-step turn triggers STOP and forbids execution.
+    EXPECT_FALSE(SimOdomTestAccess::step(manager_));
+    waitForDecision(1,true);
+    EXPECT_EQ("FIRST_STEP_TURN_EXCEEDED",reasons_.back());
+    EXPECT_FALSE(SimOdomTestAccess::executing(manager_));
+    EXPECT_TRUE(SimOdomTestAccess::stopActive(manager_));
+    EXPECT_EQ(0,SimOdomTestAccess::stopRecoveryCount(manager_));
+    EXPECT_EQ(held_state,StaticMpcTestAccess::state(SimOdomTestAccess::model(manager_)));
+
+    // Cycle 2: first safe cycle counts 1/3 and stays stopped.
+    ros::Time::setNow(ros::Time(910.1));
+    SimOdomTestAccess::straightGoal(manager_);
+    EXPECT_FALSE(SimOdomTestAccess::step(manager_));
+    waitForDecision(2,true);
+    EXPECT_EQ("STOP_RECOVERY_WAIT",reasons_.back());
+    EXPECT_FALSE(SimOdomTestAccess::executing(manager_));
+    EXPECT_EQ(1,SimOdomTestAccess::stopRecoveryCount(manager_));
+    EXPECT_EQ(held_state,StaticMpcTestAccess::state(SimOdomTestAccess::model(manager_)));
+
+    // Cycle 3: an intervening turn-limit violation resets the recovery counter to 0.
+    ros::Time::setNow(ros::Time(910.2));
+    SimOdomTestAccess::sharpTurnGoal(manager_);
+    EXPECT_FALSE(SimOdomTestAccess::step(manager_));
+    waitForDecision(3,true);
+    EXPECT_EQ("FIRST_STEP_TURN_EXCEEDED",reasons_.back());
+    EXPECT_FALSE(SimOdomTestAccess::executing(manager_));
+    EXPECT_EQ(0,SimOdomTestAccess::stopRecoveryCount(manager_));
+
+    // Cycles 4-6: three consecutive safe cycles resume walking on the 3rd cycle.
+    SimOdomTestAccess::straightGoal(manager_);
+    for (int i=1;i<=2;++i) {
+        ros::Time::setNow(ros::Time(910.2+.1*i));
+        EXPECT_FALSE(SimOdomTestAccess::step(manager_));
+        waitForDecision(size_t(3+i),true);
+        EXPECT_EQ("STOP_RECOVERY_WAIT",reasons_.back());
+        EXPECT_FALSE(SimOdomTestAccess::executing(manager_));
+        EXPECT_EQ(i,SimOdomTestAccess::stopRecoveryCount(manager_));
+        EXPECT_EQ(held_state,StaticMpcTestAccess::state(SimOdomTestAccess::model(manager_)));
+    }
+    ros::Time::setNow(ros::Time(910.5));
+    EXPECT_FALSE(SimOdomTestAccess::step(manager_));
+    waitForDecision(6,false);
+    EXPECT_EQ("OK",reasons_.back());
+    EXPECT_TRUE(SimOdomTestAccess::executing(manager_));
+    EXPECT_FALSE(SimOdomTestAccess::stopActive(manager_));
+    EXPECT_EQ(0,SimOdomTestAccess::stopRecoveryCount(manager_));
+    nh_.deleteParam("lfpc/delta_t");
+}
+
+TEST_F(SimOdomTest, ExecutionTicksCannotResumeStoppedPlanner)
+{
+    ros::Time::setNow(ros::Time(914));
+    SimOdomTestAccess::timedSetup(manager_,nh_);
+    SimOdomTestAccess::stopPolicy(manager_,45.,3);
+    SimOdomTestAccess::sharpTurnGoal(manager_);
+    ASSERT_FALSE(SimOdomTestAccess::step(manager_));
+    ASSERT_TRUE(SimOdomTestAccess::stopActive(manager_));
+    SimOdomTestAccess::straightGoal(manager_);
+    for(int i=1;i<=4;++i) {
+        ros::Time::setNow(ros::Time(914.+.02*i));
+        SimOdomTestAccess::timer(manager_);
+        EXPECT_EQ(0,SimOdomTestAccess::stopRecoveryCount(manager_));
+        EXPECT_FALSE(SimOdomTestAccess::executing(manager_));
+    }
+    ros::Time::setNow(ros::Time(914.1));
+    EXPECT_FALSE(SimOdomTestAccess::step(manager_));
+    EXPECT_EQ(1,SimOdomTestAccess::stopRecoveryCount(manager_));
+    nh_.deleteParam("lfpc/delta_t");
+}
+
+TEST_F(SimOdomTest, PredictedOverlapBreaksRecoveryStreakOnFinalConfirmation)
+{
+    ros::Time::setNow(ros::Time(915));
+    SimOdomTestAccess::timedSetup(manager_,nh_);
+    SimOdomTestAccess::stopPolicy(manager_,45.,2);
+    SimOdomTestAccess::sharpTurnGoal(manager_);
+    ASSERT_FALSE(SimOdomTestAccess::step(manager_));
+    waitForDecision(1,true);
+    SimOdomTestAccess::straightGoal(manager_);
+    ros::Time::setNow(ros::Time(915.1));
+    ASSERT_FALSE(SimOdomTestAccess::step(manager_));
+    waitForDecision(2,true);
+    ASSERT_EQ(1,SimOdomTestAccess::stopRecoveryCount(manager_));
+
+    // Isolate admission from corridor construction and MPPI sampling.
+    SimOdomTestAccess::afterMppi(manager_,[&] {
+        ASSERT_TRUE(SimOdomTestAccess::controller(manager_).setTimedPedestrians(
+            {{{{-.1,-.1},{.1,-.1},{.1,.1},{-.1,.1}},Eigen::Vector2d::Zero()}},0.));
+    });
+    ros::Time::setNow(ros::Time(915.2));
+    EXPECT_FALSE(SimOdomTestAccess::step(manager_));
+    SimOdomTestAccess::afterMppi(manager_,{});
+    waitForDecision(3,true);
+    EXPECT_EQ("STOP_RECOVERY_OVERLAP",reasons_.back());
+    EXPECT_EQ(0,SimOdomTestAccess::stopRecoveryCount(manager_));
+    EXPECT_FALSE(SimOdomTestAccess::executing(manager_));
+    for(int i=1;i<=2;++i) {
+        ros::Time::setNow(ros::Time(915.2+.1*i));
+        EXPECT_FALSE(SimOdomTestAccess::step(manager_));
+        waitForDecision(3+i,i==1);
+        EXPECT_EQ(i==2,SimOdomTestAccess::executing(manager_));
+    }
+    nh_.deleteParam("lfpc/delta_t");
+}
+
+TEST_F(SimOdomTest, NoFeasibleTrajectoryDistinguishesReasonAndRecoversAfterConfiguredCycles)
+{
+    ros::Time::setNow(ros::Time(920));SimOdomTestAccess::timedSetup(manager_,nh_);
+    SimOdomTestAccess::stopPolicy(manager_,45.0,2);
+    SimOdomTestAccess::straightGoal(manager_);
+    nh_.setParam("mpc/num_samples",0);
+    SimOdomTestAccess::controller(manager_).setParam(nh_);
+
+    // Cycle 1: infeasible MPPI triggers STOP with NO_FEASIBLE_TRAJECTORY.
+    EXPECT_FALSE(SimOdomTestAccess::step(manager_));
+    waitForDecision(1,true);
+    EXPECT_EQ("NO_FEASIBLE_TRAJECTORY",reasons_.back());
+    EXPECT_FALSE(SimOdomTestAccess::executing(manager_));
+    EXPECT_TRUE(SimOdomTestAccess::stopActive(manager_));
+
+    // Restore valid sampling; require 2 consecutive safe cycles.
+    nh_.setParam("mpc/num_samples",256);
+    SimOdomTestAccess::controller(manager_).setParam(nh_);
+    ros::Time::setNow(ros::Time(920.1));
+    EXPECT_FALSE(SimOdomTestAccess::step(manager_));
+    waitForDecision(2,true);
+    EXPECT_EQ("STOP_RECOVERY_WAIT",reasons_.back());
+    EXPECT_FALSE(SimOdomTestAccess::executing(manager_));
+    EXPECT_EQ(1,SimOdomTestAccess::stopRecoveryCount(manager_));
+
+    ros::Time::setNow(ros::Time(920.2));
+    EXPECT_FALSE(SimOdomTestAccess::step(manager_));
+    waitForDecision(3,false);
+    EXPECT_EQ("OK",reasons_.back());
+    EXPECT_TRUE(SimOdomTestAccess::executing(manager_));
+    EXPECT_FALSE(SimOdomTestAccess::stopActive(manager_));
+    nh_.deleteParam("lfpc/delta_t");
+}
+
+TEST_F(SimOdomTest, TurnLimitDisabledAllowsLargeTurnAndGoalResetClearsStopLatch)
+{
+    ros::Time::setNow(ros::Time(930));SimOdomTestAccess::timedSetup(manager_,nh_);
+    SimOdomTestAccess::stopPolicy(manager_,0.0,3);
+    SimOdomTestAccess::sharpTurnGoal(manager_);
+    EXPECT_FALSE(SimOdomTestAccess::step(manager_));
+    waitForDecision(1,false);
+    EXPECT_EQ("OK",reasons_.back());
+    EXPECT_TRUE(SimOdomTestAccess::executing(manager_));
+
+    // Re-latch STOP with limit enabled, then verify goal reset clears STOP state.
+    SimOdomTestAccess::goalReset(manager_);
+    SimOdomTestAccess::setup(manager_,nh_);
+    ros::Time::setNow(ros::Time(931));SimOdomTestAccess::timedSetup(manager_,nh_);
+    SimOdomTestAccess::stopPolicy(manager_,45.0,3);
+    SimOdomTestAccess::sharpTurnGoal(manager_);
+    const size_t prev_stops=stops_.size();
+    EXPECT_FALSE(SimOdomTestAccess::step(manager_));
+    waitForDecision(prev_stops+1,true);
+    EXPECT_EQ("FIRST_STEP_TURN_EXCEEDED",reasons_.back());
+    EXPECT_TRUE(SimOdomTestAccess::stopActive(manager_));
+    SimOdomTestAccess::goalReset(manager_);
+    EXPECT_FALSE(SimOdomTestAccess::stopActive(manager_));
+    EXPECT_EQ(0,SimOdomTestAccess::stopRecoveryCount(manager_));
+    nh_.deleteParam("lfpc/delta_t");
+}
+
+TEST_F(SimOdomTest, PointCorridorToggleRemovesRootHullRequirementInStaticTimedAndCertify)
+{
+    ros::Time::setNow(ros::Time(940));
+    SimOdomTestAccess::fullGeometrySetup(manager_, nh_);
+    SimOdomTestAccess::root(manager_, Eigen::Vector2d(0., 0.));
+    SimOdomTestAccess::reference(manager_, {Eigen::Vector2d(0., 0.), Eigen::Vector2d(0., 2.), Eigen::Vector2d(0., 4.)});
+    // Robot faces +x (yaw=0), so cane tip extends to (+0.65, 0) while reference goes +y.
+    // Place an obstacle cell at (+0.60, 0.0): hits the cane tip, far from COM (0,0) and +y path.
+    SimOdomTestAccess::block(manager_, Eigen::Vector2d(0.60, 0.0));
+
+    // Explicit opt-out (mpc/point_corridor_enable=false): full hull at root is blocked -> infeasible.
+    SimOdomTestAccess::pointCorridor(manager_, false);
+    const auto static_off = SimOdomTestAccess::corridor(manager_);
+    EXPECT_FALSE(static_off.feasible);
+    ConvexCorridor::TimeLayers layers_off;
+    const auto timed_off = SimOdomTestAccess::timedCorridor(manager_, layers_off);
+    EXPECT_FALSE(timed_off.feasible);
+
+    // Enabled (mpc/point_corridor_enable=true): COM point corridor succeeds, human_cane/enabled stays true.
+    SimOdomTestAccess::pointCorridor(manager_, true);
+    EXPECT_TRUE(SimOdomTestAccess::controller(manager_).footprintConfig().enabled);
+    const auto static_on = SimOdomTestAccess::corridor(manager_);
+    EXPECT_TRUE(static_on.feasible);
+    ConvexCorridor::TimeLayers layers_on;
+    const auto timed_on = SimOdomTestAccess::timedCorridor(manager_, layers_on);
+    EXPECT_TRUE(timed_on.feasible);
+    EXPECT_FALSE(layers_on.layers.empty());
+}
+
+TEST_F(SimOdomTest, PointCorridorToggleAllowsExecutionRebuildWhenOnlyCaneTipHitsStaticCell)
+{
+    ros::Time::setNow(ros::Time(945));
+    SimOdomTestAccess::timedSetup(manager_, nh_);
+    SimOdomTestAccess::step(manager_);
+    ASSERT_TRUE(SimOdomTestAccess::executing(manager_));
+    ros::Time::setNow(ros::Time(945.02));
+    ASSERT_TRUE(SimOdomTestAccess::execute(manager_));
+
+    // Current robot faces +x (yaw=0); remaining COM path moves ~0.4 m forward.
+    // Place a static obstacle at x = com.x + 0.68, y = com.y: touches current cane tip
+    // (0.65 + 0.12 + 0.03 = 0.80 m) but stays strictly ahead of the remaining COM samples & foot.
+    const Eigen::Vector2d com = SimOdomTestAccess::model(manager_).getCOMPos().head<2>();
+    const Eigen::Vector2d end_sample = SimOdomTestAccess::expectedSample(manager_, SimOdomTestAccess::stepDuration(manager_)).getCOMPos().head<2>();
+    ASSERT_LT(end_sample.x(), com.x() + 0.52);
+    const Eigen::Vector2d tip_blocker(com.x() + 0.68, com.y());
+    SimOdomTestAccess::block(manager_, tip_blocker);
+
+    // With point_corridor=false, remaining-step rebuild fails due to root cane hull overlap.
+    SimOdomTestAccess::pointCorridor(manager_, false);
+    const double phase_before = SimOdomTestAccess::phase(manager_);
+    ros::Time::setNow(ros::Time(945.04));
+    EXPECT_FALSE(SimOdomTestAccess::execute(manager_));
+    EXPECT_DOUBLE_EQ(phase_before, SimOdomTestAccess::phase(manager_));
+
+    // With point_corridor=true, rebuild protects COM + support foot and continues cleanly,
+    // while human_cane/enabled remains true on the controller.
+    SimOdomTestAccess::pointCorridor(manager_, true);
+    EXPECT_TRUE(SimOdomTestAccess::controller(manager_).footprintConfig().enabled);
+    ros::Time::setNow(ros::Time(945.06));
+    EXPECT_TRUE(SimOdomTestAccess::execute(manager_));
+    EXPECT_GT(SimOdomTestAccess::phase(manager_), phase_before);
+}
+
+TEST_F(SimOdomTest, KeepWarmStartOnReplanAcceptsNewReferenceWithShiftedSequence)
+{
+    ros::Time::setNow(ros::Time(949));
+    SimOdomTestAccess::fullGeometrySetup(manager_, nh_);
+    SimOdomTestAccess::pointCorridor(manager_, true);
+    SimOdomTestAccess::astarSetup(manager_, nh_);
+    SimOdomTestAccess::stopPolicy(manager_, 45., 3);
+    SimOdomTestAccess::refreshPeriod(manager_, 5.);
+    SimOdomTestAccess::suppressPeriodicSearch(manager_, 10.);
+    SimOdomTestAccess::keepWarmStartOnReplan(manager_, true);
+    auto& controller = SimOdomTestAccess::controller(manager_);
+    nh_.setParam("mpc/horizon_turn_limit_enable", true);
+    controller.setParam(nh_);
+    SimOdomTestAccess::step(manager_);
+    ASSERT_TRUE(SimOdomTestAccess::planValid(manager_));
+    const auto prev = controller.getBestControls();
+    ASSERT_GE(prev.size(), 2u);
+
+    const Eigen::Vector2d com = SimOdomTestAccess::model(manager_).getCOMPos().head<2>();
+    SimOdomTestAccess::candidate(manager_, {com, com + Eigen::Vector2d(1., .5),
+                                           com + Eigen::Vector2d(3., 1.)});
+    ros::Time::setNow(ros::Time(949.1));
+    SimOdomTestAccess::step(manager_);
+    EXPECT_EQ("SUCCESS", SimOdomTestAccess::recoveryReason(manager_));
+    const auto& initial = controller.optimizationEvidence().initial_mean;
+    ASSERT_EQ(prev.size(), initial.size());
+    for (size_t i = 1; i < prev.size(); ++i)
+        EXPECT_NEAR(prev[i], initial[i - 1], 1e-9);
+    EXPECT_DOUBLE_EQ(0., initial.back());
+    nh_.setParam("mpc/horizon_turn_limit_enable", false);
+}
+
+TEST_F(SimOdomTest, GlobalReferenceAcceptsFeasibleReversalCandidate)
+{
+    ros::Time::setNow(ros::Time(950));
+    SimOdomTestAccess::fullGeometrySetup(manager_, nh_);
+    SimOdomTestAccess::pointCorridor(manager_, true);
+    SimOdomTestAccess::astarSetup(manager_, nh_);
+    SimOdomTestAccess::stopPolicy(manager_, 45.0, 3);
+    SimOdomTestAccess::refreshPeriod(manager_, 5.0);
+    SimOdomTestAccess::suppressPeriodicSearch(manager_, 10.0);
+
+    // Prime warm start on straight +x old path.
+    SimOdomTestAccess::step(manager_);
+    ASSERT_TRUE(SimOdomTestAccess::planValid(manager_));
+
+    // Inject a 180-deg backward candidate (-x) while robot faces +x (yaw ~ 0).
+    nh_.setParam("mpc/horizon_turn_limit_enable", true);
+    SimOdomTestAccess::controller(manager_).setParam(nh_);
+    const Eigen::Vector2d com = SimOdomTestAccess::model(manager_).getCOMPos().head<2>();
+    const std::vector<Eigen::Vector2d> rev_path = {
+        com, com + Eigen::Vector2d(-1.5, 0.0), com + Eigen::Vector2d(-3.0, 0.0)};
+    SimOdomTestAccess::candidate(manager_, rev_path);
+    ros::Time::setNow(ros::Time(950.1));
+    SimOdomTestAccess::step(manager_);
+
+    ASSERT_FALSE(SimOdomTestAccess::controller(manager_).optimizationEvidence().initial_mean.empty());
+    EXPECT_GT(std::abs(SimOdomTestAccess::controller(manager_).optimizationEvidence().initial_mean.front()), 0.70);
+    EXPECT_EQ("SUCCESS", SimOdomTestAccess::recoveryReason(manager_));
+    ASSERT_GE(SimOdomTestAccess::route(manager_).size(), 2u);
+    EXPECT_LT(SimOdomTestAccess::route(manager_).back().x(), com.x());
+    nh_.setParam("mpc/horizon_turn_limit_enable", false);
+}
+
+TEST_F(SimOdomTest, DualCenterSamplingActivatesOnlyOnReplanWithWarmStartAndKeepWarm)
+{
+    ros::Time::setNow(ros::Time(970));
+    SimOdomTestAccess::fullGeometrySetup(manager_, nh_);
+    SimOdomTestAccess::pointCorridor(manager_, true);
+    SimOdomTestAccess::astarSetup(manager_, nh_);
+    SimOdomTestAccess::stopPolicy(manager_, 45.0, 3);
+    SimOdomTestAccess::refreshPeriod(manager_, 5.0);
+    SimOdomTestAccess::suppressPeriodicSearch(manager_, 10.0);
+    SimOdomTestAccess::keepWarmStartOnReplan(manager_, true);
+    nh_.setParam("mpc/horizon_turn_limit_enable", true);
+    nh_.setParam("mpc/dual_center_sampling_enable", true);
+    SimOdomTestAccess::controller(manager_).setParam(nh_);
+
+    // Step 1 (cold start, no candidate): single-center.
+    SimOdomTestAccess::step(manager_);
+    ASSERT_TRUE(SimOdomTestAccess::planValid(manager_));
+    EXPECT_FALSE(SimOdomTestAccess::controller(manager_).optimizationEvidence().dual_center_used);
+
+    // Step 2 (no candidate, warm start present): still single-center.
+    ros::Time::setNow(ros::Time(970.1));
+    SimOdomTestAccess::step(manager_);
+    ASSERT_TRUE(SimOdomTestAccess::planValid(manager_));
+    EXPECT_FALSE(SimOdomTestAccess::controller(manager_).optimizationEvidence().dual_center_used);
+    const auto prev_best = SimOdomTestAccess::controller(manager_).getBestControls();
+    ASSERT_GE(prev_best.size(), 2u);
+
+    // Step 3 (new A* candidate bending north-east while warm start goes straight +x): dual-center activates!
+    const auto com = SimOdomTestAccess::model(manager_).getCOMPos().head<2>();
+    SimOdomTestAccess::candidate(manager_, {
+        com, com + Eigen::Vector2d(0.6, 0.7), com + Eigen::Vector2d(2.0, 2.0)});
+    ros::Time::setNow(ros::Time(970.2));
+    SimOdomTestAccess::step(manager_);
+    ASSERT_TRUE(SimOdomTestAccess::planValid(manager_));
+    const auto& ev3 = SimOdomTestAccess::controller(manager_).optimizationEvidence();
+    EXPECT_TRUE(ev3.dual_center_used);
+    ASSERT_FALSE(ev3.initial_mean.empty());
+    ASSERT_FALSE(ev3.secondary_initial_mean.empty());
+    // Center A is the preserved shifted warm start, Center B is seeded toward the new north-east route.
+    EXPECT_NEAR(prev_best[1], ev3.initial_mean.front(), 1e-9);
+    EXPECT_GT(ev3.secondary_initial_mean.front(), 0.4);
+
+    // Step 4 (next non-replan cycle): returns to single-center automatically.
+    ros::Time::setNow(ros::Time(970.3));
+    SimOdomTestAccess::step(manager_);
+    ASSERT_TRUE(SimOdomTestAccess::planValid(manager_));
+    EXPECT_FALSE(SimOdomTestAccess::controller(manager_).optimizationEvidence().dual_center_used);
+
+    // Step 5 (disabled switch stays single-center on replan).
+    nh_.setParam("mpc/dual_center_sampling_enable", false);
+    SimOdomTestAccess::controller(manager_).setParam(nh_);
+    const auto com5 = SimOdomTestAccess::model(manager_).getCOMPos().head<2>();
+    SimOdomTestAccess::candidate(manager_, {
+        com5, com5 + Eigen::Vector2d(0.6, -0.7), com5 + Eigen::Vector2d(2.0, -2.0)});
+    ros::Time::setNow(ros::Time(970.4));
+    SimOdomTestAccess::step(manager_);
+    ASSERT_TRUE(SimOdomTestAccess::planValid(manager_));
+    EXPECT_FALSE(SimOdomTestAccess::controller(manager_).optimizationEvidence().dual_center_used);
+    nh_.setParam("mpc/horizon_turn_limit_enable", false);
+}
+
+TEST_F(SimOdomTest, MapChangedAfterMppiRetainsUncommittedCandidateForNextCycle)
+{
+    ros::Time::setNow(ros::Time(980));
+    SimOdomTestAccess::fullGeometrySetup(manager_, nh_);
+    SimOdomTestAccess::pointCorridor(manager_, true);
+    SimOdomTestAccess::astarSetup(manager_, nh_);
+    SimOdomTestAccess::stopPolicy(manager_, 45.0, 3);
+    SimOdomTestAccess::refreshPeriod(manager_, 5.0);
+    SimOdomTestAccess::suppressPeriodicSearch(manager_, 10.0);
+
+    // Prime on initial straight +x route.
+    SimOdomTestAccess::step(manager_);
+    ASSERT_TRUE(SimOdomTestAccess::planValid(manager_));
+    const auto com_before = SimOdomTestAccess::model(manager_).getCOMPos().head<2>();
+
+    // Inject a distinct north-bending A* candidate and trigger MAP_CHANGED right after MPPI succeeds.
+    const std::vector<Eigen::Vector2d> north_cand = {
+        com_before, com_before + Eigen::Vector2d(1.0, 0.8), com_before + Eigen::Vector2d(3.0, 1.8)};
+    SimOdomTestAccess::candidate(manager_, north_cand);
+    int hook_calls = 0;
+    SimOdomTestAccess::afterMppi(manager_, [&]() {
+        ++hook_calls;
+        // Remote cell update increments map_generation_ without blocking the corridor.
+        SimOdomTestAccess::block(manager_, Eigen::Vector2d(-8.0, -8.0));
+    });
+
+    ros::Time::setNow(ros::Time(980.1));
+    SimOdomTestAccess::step(manager_);
+    EXPECT_FALSE(SimOdomTestAccess::controller(manager_).hasWarmStart());
+    EXPECT_EQ(1, hook_calls);
+    EXPECT_EQ("DEFERRED_MAP_CHANGED", SimOdomTestAccess::recoveryReason(manager_));
+    EXPECT_TRUE(SimOdomTestAccess::hasReadyCandidate(manager_));
+    // Must NOT have committed the candidate or advanced LFPC on the invalidated cycle.
+    EXPECT_NEAR(com_before.x(), SimOdomTestAccess::model(manager_).getCOMPos().x(), 1e-9);
+    EXPECT_NEAR(0.0, SimOdomTestAccess::route(manager_).back().y(), 1e-6);
+
+    // Next cycle (stable map, no new search): re-verifies the retained candidate on the latest map and commits it!
+    SimOdomTestAccess::afterMppi(manager_, nullptr);
+    ros::Time::setNow(ros::Time(980.15));
+    SimOdomTestAccess::step(manager_);
+    EXPECT_TRUE(SimOdomTestAccess::planValid(manager_));
+    EXPECT_EQ("SUCCESS", SimOdomTestAccess::recoveryReason(manager_));
+    EXPECT_FALSE(SimOdomTestAccess::hasReadyCandidate(manager_));
+    EXPECT_GT(SimOdomTestAccess::route(manager_).back().y(), 1.0);
+    EXPECT_GT(SimOdomTestAccess::model(manager_).getCOMPos().x(), com_before.x() + 0.1);
+}
+
+TEST_F(SimOdomTest, MapChangedRetainedCandidateHandlesConsecutiveUpdatesNewGoalAndInfeasibleFallback)
+{
+    ros::Time::setNow(ros::Time(985));
+    SimOdomTestAccess::fullGeometrySetup(manager_, nh_);
+    SimOdomTestAccess::pointCorridor(manager_, true);
+    SimOdomTestAccess::astarSetup(manager_, nh_);
+    SimOdomTestAccess::stopPolicy(manager_, 45.0, 3);
+    SimOdomTestAccess::refreshPeriod(manager_, 5.0);
+    SimOdomTestAccess::suppressPeriodicSearch(manager_, 10.0);
+
+    // 1. Consecutive MAP_CHANGED (2 cycles in a row) keeps candidate until map stabilizes.
+    SimOdomTestAccess::step(manager_);
+    ASSERT_TRUE(SimOdomTestAccess::planValid(manager_));
+    const auto com = SimOdomTestAccess::model(manager_).getCOMPos().head<2>();
+    const std::vector<Eigen::Vector2d> cand_a = {
+        com, com + Eigen::Vector2d(0.4, 0.8), com + Eigen::Vector2d(1.0, 2.2)};
+    SimOdomTestAccess::candidate(manager_, cand_a);
+    SimOdomTestAccess::afterMppi(manager_, [&]() {
+        SimOdomTestAccess::block(manager_, Eigen::Vector2d(-8.0, -7.5));
+    });
+    ros::Time::setNow(ros::Time(985.05));
+    SimOdomTestAccess::step(manager_);
+    EXPECT_FALSE(SimOdomTestAccess::controller(manager_).hasWarmStart());
+    EXPECT_EQ("DEFERRED_MAP_CHANGED", SimOdomTestAccess::recoveryReason(manager_));
+    EXPECT_TRUE(SimOdomTestAccess::hasReadyCandidate(manager_));
+
+    ros::Time::setNow(ros::Time(985.10));
+    SimOdomTestAccess::step(manager_);
+    EXPECT_FALSE(SimOdomTestAccess::controller(manager_).hasWarmStart());
+    EXPECT_EQ("DEFERRED_MAP_CHANGED", SimOdomTestAccess::recoveryReason(manager_));
+    EXPECT_TRUE(SimOdomTestAccess::hasReadyCandidate(manager_));
+
+    // 2. If candidate becomes genuinely blocked on the new map, next stable cycle rejects it and falls back cleanly.
+    SimOdomTestAccess::afterMppi(manager_, nullptr);
+    // Block a solid horizontal wall across y in [0.4, 0.7] for x in [-1, 3], sealing off cand_a while keeping +x open.
+    for (int ix = -10; ix <= 30; ++ix) {
+        for (int iy = 4; iy <= 7; ++iy) {
+            SimOdomTestAccess::block(manager_, Eigen::Vector2d(0.1 * ix, 0.1 * iy));
+        }
+    }
+    ros::Time::setNow(ros::Time(985.15));
+    SimOdomTestAccess::step(manager_);
+    EXPECT_TRUE(SimOdomTestAccess::planValid(manager_));
+    EXPECT_FALSE(SimOdomTestAccess::hasReadyCandidate(manager_));
+    EXPECT_EQ("RETAINED_AFTER_REBUILD_FAILED", SimOdomTestAccess::recoveryReason(manager_));
+    EXPECT_NEAR(0.0, SimOdomTestAccess::route(manager_).back().y(), 1e-6);
+
+    // 3. New goal discards any retained candidate immediately.
+    const auto com2 = SimOdomTestAccess::model(manager_).getCOMPos().head<2>();
+    const std::vector<Eigen::Vector2d> cand_b = {
+        com2, com2 + Eigen::Vector2d(1.0, -0.5), com2 + Eigen::Vector2d(3.0, -1.2)};
+    SimOdomTestAccess::candidate(manager_, cand_b);
+    SimOdomTestAccess::afterMppi(manager_, [&]() {
+        SimOdomTestAccess::block(manager_, Eigen::Vector2d(-8.0, -7.0));
+    });
+    ros::Time::setNow(ros::Time(985.20));
+    SimOdomTestAccess::step(manager_);
+    EXPECT_FALSE(SimOdomTestAccess::controller(manager_).hasWarmStart());
+    EXPECT_TRUE(SimOdomTestAccess::hasReadyCandidate(manager_));
+    SimOdomTestAccess::afterMppi(manager_, nullptr);
+    SimOdomTestAccess::goalReset(manager_);
+    EXPECT_FALSE(SimOdomTestAccess::hasReadyCandidate(manager_));
+}
+
+TEST_F(SimOdomTest, MapChangedRetainedCandidateHandlesExpiryAndNewerSearchOverwrite)
+{
+    ros::Time::setNow(ros::Time(990.0));
+    SimOdomTestAccess::fullGeometrySetup(manager_, nh_);
+    SimOdomTestAccess::pointCorridor(manager_, true);
+    SimOdomTestAccess::astarSetup(manager_, nh_);
+    SimOdomTestAccess::stopPolicy(manager_, 45.0, 3);
+    SimOdomTestAccess::refreshPeriod(manager_, 5.0);
+    SimOdomTestAccess::suppressPeriodicSearch(manager_, 10.0);
+    SimOdomTestAccess::enabled(manager_, true);
+
+    auto obs0 = frame(ros::Time(990.0));
+    addPedestrian(*obs0, Eigen::Vector2d(6.0, 6.0));
+    SimOdomTestAccess::receive(manager_, obs0);
+
+    // Prime on straight +x route.
+    SimOdomTestAccess::step(manager_);
+    ASSERT_TRUE(SimOdomTestAccess::planValid(manager_));
+    const auto com0 = SimOdomTestAccess::model(manager_).getCOMPos().head<2>();
+
+    // Retain candidate at t=990.05 via MAP_CHANGED.
+    const std::vector<Eigen::Vector2d> old_cand = {
+        com0, com0 + Eigen::Vector2d(1.0, 0.7), com0 + Eigen::Vector2d(3.0, 1.5)};
+    SimOdomTestAccess::candidate(manager_, old_cand);
+    SimOdomTestAccess::afterMppi(manager_, [&]() {
+        SimOdomTestAccess::block(manager_, Eigen::Vector2d(-8.0, -6.5));
+    });
+    ros::Time::setNow(ros::Time(990.05));
+    SimOdomTestAccess::step(manager_);
+    EXPECT_FALSE(SimOdomTestAccess::controller(manager_).hasWarmStart());
+    EXPECT_EQ("DEFERRED_MAP_CHANGED", SimOdomTestAccess::recoveryReason(manager_));
+    EXPECT_TRUE(SimOdomTestAccess::hasReadyCandidate(manager_));
+
+    // Advance time beyond pedestrian_max_age_ (0.5 s) with a fresh observation: retained candidate must expire!
+    SimOdomTestAccess::afterMppi(manager_, nullptr);
+    ros::Time::setNow(ros::Time(990.8));
+    auto obs1 = frame(ros::Time(990.8));
+    addPedestrian(*obs1, Eigen::Vector2d(6.0, 6.0));
+    SimOdomTestAccess::receive(manager_, obs1);
+    SimOdomTestAccess::step(manager_);
+    EXPECT_TRUE(SimOdomTestAccess::planValid(manager_));
+    EXPECT_FALSE(SimOdomTestAccess::hasReadyCandidate(manager_));
+    EXPECT_EQ("EXPIRED", SimOdomTestAccess::recoveryReason(manager_));
+    EXPECT_NEAR(0.0, SimOdomTestAccess::route(manager_).back().y(), 1e-6);
+
+    // Now test newer completed A* search overwriting an older retained candidate.
+    const auto com1 = SimOdomTestAccess::model(manager_).getCOMPos().head<2>();
+    const std::vector<Eigen::Vector2d> north_cand = {
+        com1, com1 + Eigen::Vector2d(1.0, 0.8), com1 + Eigen::Vector2d(3.0, 1.8)};
+    const std::vector<Eigen::Vector2d> south_cand = {
+        com1, com1 + Eigen::Vector2d(1.0, -0.8), com1 + Eigen::Vector2d(3.0, -1.8)};
+    SimOdomTestAccess::candidate(manager_, north_cand);
+    SimOdomTestAccess::afterMppi(manager_, [&]() {
+        SimOdomTestAccess::block(manager_, Eigen::Vector2d(-8.0, -6.0));
+    });
+    ros::Time::setNow(ros::Time(990.85));
+    SimOdomTestAccess::step(manager_);
+    EXPECT_FALSE(SimOdomTestAccess::controller(manager_).hasWarmStart());
+    EXPECT_TRUE(SimOdomTestAccess::hasReadyCandidate(manager_));
+
+    // A newer A* job finishes with south_cand -> must overwrite retained north_cand and be adopted!
+    SimOdomTestAccess::afterMppi(manager_, nullptr);
+    SimOdomTestAccess::completedJob(manager_, south_cand);
+    ros::Time::setNow(ros::Time(990.90));
+    SimOdomTestAccess::step(manager_);
+    EXPECT_TRUE(SimOdomTestAccess::planValid(manager_));
+    EXPECT_FALSE(SimOdomTestAccess::hasReadyCandidate(manager_));
+    EXPECT_EQ("SUCCESS", SimOdomTestAccess::recoveryReason(manager_));
+    EXPECT_LT(SimOdomTestAccess::route(manager_).back().y(), -1.0);
 }
 }  // namespace cane_planner
 

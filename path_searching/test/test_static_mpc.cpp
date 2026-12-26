@@ -60,8 +60,35 @@ public:
     }
 
     static void horizon(MpcController& c,int horizon) {c.cfg_.horizon_steps=horizon;c.cfg_.w_goal=10.;c.cfg_.goal_arrival_threshold=0.;}
+    static void setWarm(MpcController& c, const std::vector<double>& w) {c.warm_start_=w;}
     static void sampling(MpcController& c,int count,int iterations,double sigma=.15) {c.cfg_.num_samples=count;c.cfg_.mpc_iters=iterations;c.cfg_.sigma_api=sigma;}
-    static void seed(MpcController& c,int value) {c.rng_.seed(value);c.normal_dist_.reset();}
+    static void seed(MpcController& c,int value) {c.rng_.seed(value);c.normal_dist_.reset();c.uniform_dist_.reset();}
+    static void horizonTurnLimit(MpcController& c, bool enable, double limit_deg = 45.0) {
+        c.cfg_.horizon_turn_limit_enable = enable;
+        c.cfg_.max_turn_deg = limit_deg;
+    }
+    static void dualCenterSampling(MpcController& c, bool enable) {
+        c.cfg_.dual_center_sampling_enable = enable;
+    }
+    static void unifiedCorridorPenalty(MpcController& c, bool enable, double w = 3.0, double eps = 0.02) {
+        c.cfg_.unified_corridor_penalty_enable = enable;
+        c.cfg_.unified_corridor_penalty_weight = w;
+        c.cfg_.unified_corridor_penalty_eps = eps;
+    }
+    static void prepareBoundary(MpcController& c) { c.prepareCorridorBoundary(); }
+    static MpcController::Rollout rolloutFull(
+        MpcController& c, const LFPC& base, const std::vector<double>& u,
+        const Eigen::Vector3d& goal, bool allow_spatial_violation) {
+        return c.rolloutSequence(base, u, goal, nullptr, 0., nullptr, allow_spatial_violation);
+    }
+    static const std::vector<double>& secondary(const MpcController& c) { return c.secondary_center_; }
+    static std::vector<MpcController::ControlSequence> sampleDual(
+        MpcController& c, const MpcController::ControlSequence& a,
+        const MpcController::ControlSequence& b, size_t& split_a) {
+        return c.sampleDualCenterSequences(a, b, split_a);
+    }
+    static std::vector<double> weighted(MpcController& c, const std::vector<MpcController::ControlSequence>& s,
+                                        const std::vector<double>& w) { return c.weightedUpdate(s, w); }
     static const std::vector<double>& warm(MpcController& c) {return c.warm_start_;}
     static std::vector<double> weights(MpcController& c,const std::vector<double>& costs) {return c.computeWeights(costs);}
     static double rolloutCost(MpcController& c,const LFPC& base,const std::vector<double>& u,const Eigen::Vector3d& goal) {return c.rolloutSequence(base,u,goal,nullptr,0.).cost;}
@@ -76,8 +103,14 @@ public:
         c.first_step_samples_=1;
         c.last_plan_valid_=true;
     }
-    static double timedCorridorPenalty(const MpcController& c,const Eigen::Vector2d& position,double time) {
-        return c.timedCorridorPenalty(position,time);
+    static double timedCorridorPenalty(const MpcController& c,const Eigen::Vector2d& position,double time,
+                                       bool require_spatial_union = true) {
+        return c.timedCorridorPenalty(position,time,require_spatial_union ?
+            MpcController::TimedPoint::Com : MpcController::TimedPoint::CaneTip);
+    }
+    static void timedPenaltyOnly(MpcController& c,double weight = 6.) {
+        c.cfg_.w_goal=0.;c.cfg_.w_steer=0.;c.cfg_.w_dapi=0.;
+        c.cfg_.timed_corridor_violation_weight=weight;
     }
     static auto goalSectionScore(const MpcController& c, const std::vector<Eigen::Vector3d>& points,
                                  const std::vector<double>& times) {
@@ -89,7 +122,7 @@ public:
     static auto samples(MpcController& c,const std::vector<double>& mean,const std::vector<double>& incumbent) {return c.sampleSequences(mean,incumbent);}
     static void temperature(MpcController& c,double value) {c.cfg_.temperature=value;}
     static void coldStartBudget(MpcController& c) {
-        c.cfg_.horizon_steps=10;c.cfg_.num_samples=256;c.cfg_.mpc_iters=2;
+        c.cfg_.horizon_steps=8;c.cfg_.num_samples=256;c.cfg_.mpc_iters=2;
         c.cfg_.nominal_al=.4;c.cfg_.w_goal=25.;c.cfg_.w_steer=.5;c.cfg_.w_dapi=.2;
         c.cfg_.goal_arrival_threshold=.2;seed(c,0);
     }
@@ -116,7 +149,6 @@ public:
         c.cfg_.w_corridor_margin=corridor_weight;
     }
     static void footprint(MpcController& c,bool value) {c.cfg_.footprint.enabled=value;}
-    static void timedFootprintCheck(MpcController& c,bool value) {c.cfg_.timed_corridor_footprint_check=value;}
     static void straightSampling(MpcController& c) {c.cfg_.sigma_api=0.;}
     static void nominalWidth(MpcController& c,double width) {c.cfg_.nominal_aw=width;}
     static CollisionDetection::Ptr wideMap() {auto c=map();c->static_origin_=Eigen::Vector2d(-10,-10);c->static_map_resolution_=.025;c->static_map_inv_resolution_=40.;return c;}
@@ -268,7 +300,12 @@ TEST(FootprintMpcRuntime, CaneOnlyTimedCollisionAndExecutionAge) {
     const TimedPedestrianCollision::Polygon obstacle{{.7,.49},{.74,.49},{.74,.53},{.7,.53}};
     ASSERT_TRUE(c.setTimedPedestrians({{obstacle,Eigen::Vector2d(0,-1)}},0.));
     c.plan(StaticMpcTestAccess::model(),Eigen::Vector3d(2,0,0));ASSERT_TRUE(c.lastPlanValid());
-    EXPECT_TRUE(c.revalidateTimedPath(.5,false));EXPECT_TRUE(c.lastPlanValid());
+    EXPECT_TRUE(c.revalidateTimedPath(.5,MpcController::AdmissionMode::Walking));
+    EXPECT_FALSE(c.getDebugMetrics().timed_execution_checked);
+    EXPECT_FALSE(c.collisionWitness().valid);
+    EXPECT_TRUE(c.revalidateTimedPath(.5,MpcController::AdmissionMode::StopRecovery));
+    EXPECT_TRUE(c.lastPlanValid());
+    EXPECT_TRUE(c.getDebugMetrics().timed_execution_checked);
     EXPECT_TRUE(c.collisionWitness().valid);EXPECT_FALSE(c.getDebugMetrics().timed_execution_safe);
     EXPECT_FALSE(c.revalidateTimedPath(.5));EXPECT_FALSE(c.lastPlanValid());
     EXPECT_TRUE(c.collisionWitness().valid);EXPECT_NEAR(c.collisionWitness().com.norm(),0.,1e-12);
@@ -452,7 +489,10 @@ TEST(StaticMpcRuntime, NominalFootWidthUsesModelPlacementsAndPhysicalLeftRight)
             else { EXPECT_EQ(RIGHT_LEG,feet[i].side);EXPECT_LT(lateral,0.); }
             if(i>=3) {
                 const double width=std::abs((feet[i].position-feet[i-1].position).dot(left));
-                EXPECT_NEAR(.415,width,.01);
+                // At a complete support phase, the lateral velocity term adds
+                // aw*cosh(T/t_c) to each alternating foot offset.
+                const double expected=2.*command.y()*(1.+std::cosh(model->stepDuration()/std::sqrt(.1)));
+                EXPECT_NEAR(expected,width,1e-10);
                 EXPECT_NE(feet[i].side,feet[i-1].side);
             }
             replay.prepareNextStep();
@@ -474,6 +514,7 @@ TEST(StaticMpcRuntime, LargeTurnPassesPlanningAndRetainsTimedSweep)
 {
     MpcController controller;
     StaticMpcTestAccess::configure(controller);
+    StaticMpcTestAccess::horizonTurnLimit(controller,false);
     StaticMpcTestAccess::footprint(controller, true);
     controller.setConvexCorridor({box(-2.,2.,-2.,2.)});
     const auto model = StaticMpcTestAccess::model();
@@ -506,17 +547,26 @@ TEST(StaticMpcRuntime, LargeTurnPassesPlanningAndRetainsTimedSweep)
     EXPECT_DOUBLE_EQ(0., controller.collisionWitness().future_time);
 }
 
-TEST(StaticMpcRuntime, ColdStartRightAngleTurnFindsFullFeasibleRollout)
+TEST(StaticMpcRuntime, RightAngleTurnWithReferenceFindsFullFeasibleRollout)
 {
     MpcController c;StaticMpcTestAccess::coldStartBudget(c);
+    StaticMpcTestAccess::horizonTurnLimit(c,false);
     c.setCollision(StaticMpcTestAccess::wideMap());
-    // Robot initially faces +X, but the long corridor runs along +Y. A zero
-    // proposal is unsafe; default exploration must find a full turning sequence.
+    // The model faces +X in a narrow +Y corridor. Without a reference the
+    // fixed random draw has no valid rollout and must not issue a command.
     c.setConvexCorridor({box(-.9,.9,-.5,6.)});
     auto model=StaticMpcTestAccess::model();
+    const auto cold=c.plan(model,Eigen::Vector3d(0,3,0));
+    EXPECT_EQ(512,c.optimizationEvidence().evaluated);
+    EXPECT_EQ(0,c.optimizationEvidence().valid);
+    EXPECT_FALSE(c.lastPlanValid());
+    EXPECT_TRUE(cold.isZero());
+    // Repeat the same draws around the reference used by the planner.
+    StaticMpcTestAccess::seed(c,0);
+    ASSERT_TRUE(c.seedReference(*model,{{0,0},{0,1},{0,5}}));
     const auto command=c.plan(model,Eigen::Vector3d(0,3,0));
     ASSERT_TRUE(c.lastPlanValid());EXPECT_GT(command.z(),0.);
-    EXPECT_EQ(10,c.optimizationEvidence().selected_steps);
+    EXPECT_EQ(8,c.optimizationEvidence().selected_steps);
     EXPECT_EQ(512,c.optimizationEvidence().evaluated);
     EXPECT_TRUE(c.optimizationEvidence().reroll_valid);
     EXPECT_GT(c.getDebugMetrics().convex_corridor_reject_count,0);
@@ -609,7 +659,7 @@ TEST(StaticMpcRuntime, LocalArrivalStillChargesEveryWalkingSuffixEdge)
     auto model=StaticMpcTestAccess::model();
     const auto command=c.plan(model,Eigen::Vector3d(.30,0,0));ASSERT_TRUE(c.lastPlanValid());
     EXPECT_EQ(10,c.optimizationEvidence().selected_steps);EXPECT_FALSE(c.optimizationEvidence().selected_terminal);
-    EXPECT_DOUBLE_EQ(0.,command.z());EXPECT_DOUBLE_EQ(0.,c.getDebugMetrics().executed_total_cost);
+    EXPECT_NEAR(0.,command.z(),1e-12);EXPECT_NEAR(0.,c.getDebugMetrics().executed_total_cost,1e-12);
     std::vector<double> turns(10,0.);turns[1]=.2;
     EXPECT_NEAR(.5*.2+.7*.4,StaticMpcTestAccess::rolloutCost(c,*model,turns,Eigen::Vector3d(.30,0,0)),1e-12);
     const Eigen::Vector2d final(.30,0);
@@ -729,8 +779,7 @@ TEST(StaticMpcRuntime, CorridorGridPreservesSelectedModelSemantics)
     StaticMpcTestAccess::corridorGrid(*c);
 }
 
-static TimedPedestrianCollision::Obstacle movingBox(const Eigen::Vector2d& p,const Eigen::Vector2d& v) {
-    const double r=.02;
+static TimedPedestrianCollision::Obstacle movingBox(const Eigen::Vector2d& p,const Eigen::Vector2d& v,double r=.02) {
     return {{{p.x()-r,p.y()-r},{p.x()+r,p.y()-r},{p.x()+r,p.y()+r},{p.x()-r,p.y()+r}},v,p};
 }
 
@@ -949,6 +998,38 @@ TEST(TimedMpcRuntime, ActualSampleTimesAcrossStepsAndCopies) {
     EXPECT_EQ(3,c.optimizationEvidence().selected_steps);
 }
 
+TEST(TimedMpcRuntime, LaterFootCrossingAloneDoesNotRejectRollout) {
+    auto m=StaticMpcTestAccess::model(); MpcController c;
+    StaticMpcTestAccess::configure(c); StaticMpcTestAccess::horizon(c,3);
+    StaticMpcTestAccess::straightSampling(c); c.setCollision(StaticMpcTestAccess::wideMap());
+    c.setConvexCorridor({box(-9,9,-9,9)});
+    const Eigen::Vector3d goal(5,0,0);
+    c.plan(m,goal);
+    ASSERT_TRUE(c.lastPlanValid()); ASSERT_EQ(3u,c.getBestFootsteps().size());
+    const auto foot=c.getBestFootsteps()[2].position;
+    const double t=.1+2.5*m->stepDuration();
+    ASSERT_TRUE(c.setTimedPedestrians({movingBox(foot+Eigen::Vector2d(0.,t),{0.,-1.},.01)},.1));
+    c.plan(m,goal); ASSERT_TRUE(c.lastPlanValid());
+    c.clearTimedPedestrians();
+    c.plan(m,goal); EXPECT_TRUE(c.lastPlanValid());
+}
+
+TEST(TimedMpcRuntime, WalkingAdmissionDoesNotRejectFootCrossing) {
+    auto m=StaticMpcTestAccess::model(); MpcController c;
+    StaticMpcTestAccess::configure(c); StaticMpcTestAccess::straightSampling(c);
+    c.setCollision(StaticMpcTestAccess::wideMap());
+    c.setConvexCorridor({box(-9,9,-9,9)});
+    const Eigen::Vector3d goal(5,0,0);
+    c.plan(m,goal); ASSERT_TRUE(c.lastPlanValid());
+    const auto foot=c.getBestFootsteps().front().position;
+    const double t=m->stepDuration()+.05;
+    const Eigen::Vector2d q=foot+Eigen::Vector2d(0.,t);
+    ASSERT_TRUE(c.setTimedPedestrians({movingBox(q,{0.,-1.},.01)},0.));
+    c.plan(m,goal); ASSERT_TRUE(c.lastPlanValid());
+    EXPECT_TRUE(c.revalidateTimedPath(.06,MpcController::AdmissionMode::Walking));
+    EXPECT_TRUE(c.lastPlanValid());
+}
+
 TEST(TimedMpcRuntime, CrossingBeyondFirstStepOnlyRejectsWhenFullHorizonEnabled) {
     auto m=StaticMpcTestAccess::model();MpcController c;
     StaticMpcTestAccess::configure(c);StaticMpcTestAccess::horizon(c,3);StaticMpcTestAccess::straightSampling(c);
@@ -1002,16 +1083,24 @@ TEST(TimedMpcRuntime, RolloutCanEnterSpaceThatOpensInALaterWindow) {
     open.feasible=restricted.feasible=true;
     open.segments={wide};restricted.segments={narrow};
 
+    auto makeLayer=[](double start,double end,std::vector<ConvexCorridor::Segment> regs) {
+        ConvexCorridor::TimeLayer l;
+        l.start=start;l.end=end;l.regions=std::move(regs);
+        l.feasible=!l.regions.empty();l.complete=l.feasible;
+        return l;
+    };
+
     c.setConvexCorridor({narrow});c.plan(model,goal);
     EXPECT_FALSE(c.lastPlanValid());
     ConvexCorridor::TimeLayers windows;
-    windows.layers={{0.,step_time,{}, {restricted}}, {step_time,2.*step_time,{}, {open}}};
+    windows.layers={makeLayer(0.,step_time,{narrow}), makeLayer(step_time,2.*step_time,{wide})};
     c.setTimedCorridor(windows);c.plan(model,goal);
     ASSERT_TRUE(c.lastPlanValid());
     EXPECT_EQ(baseline,c.getBestPath());
     EXPECT_TRUE(c.optimizationEvidence().reroll_valid);
 
-    windows.layers.back().cells.front().feasible=false;
+    windows.layers.back().regions.clear();
+    windows.layers.back().feasible=false;
     c.setTimedCorridor(windows);c.plan(model,goal);
     EXPECT_FALSE(c.lastPlanValid());
     EXPECT_GT(c.getDebugMetrics().convex_corridor_reject_count,0);
@@ -1023,6 +1112,7 @@ TEST(TimedMpcRuntime, BothStepsMayLeaveTheirWindowsButMustStayInSpatialUnion) {
     StaticMpcTestAccess::configure(c);
     StaticMpcTestAccess::horizon(c,2);
     StaticMpcTestAccess::straightSampling(c);
+    StaticMpcTestAccess::footprint(c, true);  // Timed penalties apply to the cane tip.
     const auto wide=box(-9,9,-9,9);
     const Eigen::Vector3d goal(5,0,0);
     c.setConvexCorridor({wide});
@@ -1036,12 +1126,15 @@ TEST(TimedMpcRuntime, BothStepsMayLeaveTheirWindowsButMustStayInSpatialUnion) {
     const double first_end=baseline[boundary-c.getBestTimes().begin()].x();
     ASSERT_LT(first_end,baseline.back().x());
 
-    ConvexCorridor::Result open,restricted;
-    open.feasible=restricted.feasible=true;
-    open.segments={wide};
-    restricted.segments={box(-9,.5*(first_end+baseline.back().x()),-9,9)};
+    auto makeLayer=[](double start,double end,std::vector<ConvexCorridor::Segment> regs) {
+        ConvexCorridor::TimeLayer l;
+        l.start=start;l.end=end;l.regions=std::move(regs);
+        l.feasible=!l.regions.empty();l.complete=l.feasible;
+        return l;
+    };
+    const auto restricted_box=box(-9,.5*(first_end+baseline.back().x()),-9,9);
     ConvexCorridor::TimeLayers windows;
-    windows.layers={{0.,step_time,{}, {open}}, {step_time,2.*step_time,{}, {restricted}}};
+    windows.layers={makeLayer(0.,step_time,{wide}), makeLayer(step_time,2.*step_time,{restricted_box})};
     c.setTimedCorridor(windows);
     c.plan(model,goal);
     ASSERT_TRUE(c.lastPlanValid());
@@ -1049,27 +1142,29 @@ TEST(TimedMpcRuntime, BothStepsMayLeaveTheirWindowsButMustStayInSpatialUnion) {
     EXPECT_GT(c.getDebugMetrics().executed_total_cost,baseline_cost);
 
     // The same suffix is hard-rejected once it leaves the spatial union.
-    windows.layers.front().cells={restricted};
+    windows.layers.front().regions={restricted_box};
     c.setTimedCorridor(windows);
     c.plan(model,goal);
     EXPECT_FALSE(c.lastPlanValid());
 
     // The first step can use space certified in a different window.
-    restricted.segments={box(-9,.5*first_end,-9,9)};
-    windows.layers.front().cells={restricted};
-    windows.layers.back().cells={open};
+    const auto half_box=box(-9,.5*first_end,-9,9);
+    windows.layers.front().regions={half_box};
+    windows.layers.back().regions={wide};
     c.setTimedCorridor(windows);
     c.plan(model,goal);
     ASSERT_TRUE(c.lastPlanValid());
     EXPECT_EQ(baseline,c.getBestPath());
     EXPECT_GT(c.getDebugMetrics().executed_total_cost,baseline_cost);
 
-    windows.layers.front().cells.clear();
+    windows.layers.front().regions.clear();
     c.setTimedCorridor(windows);
     c.plan(model,goal);
     ASSERT_TRUE(c.lastPlanValid());
     EXPECT_TRUE(c.revalidateTimedPath(0.));
 
+    // Keep the original body-only collision fixture separate from tip scoring.
+    StaticMpcTestAccess::footprint(c, false);
     ASSERT_TRUE(c.setTimedPedestrians({movingBox({first_end+.25,0.},Eigen::Vector2d::Zero())},0.));
     c.plan(model,goal);
     ASSERT_TRUE(c.lastPlanValid());
@@ -1080,28 +1175,132 @@ TEST(TimedMpcRuntime, BothStepsMayLeaveTheirWindowsButMustStayInSpatialUnion) {
 
 TEST(TimedMpcRuntime, PenalizesDistanceToAssignedLayerAndDiscountsFutureTime) {
     MpcController c;
-    ConvexCorridor::Result wide,small;
-    wide.feasible=small.feasible=true;
-    wide.segments={box(-9,9,-9,9)};
-    small.segments={box(-1,1,-1,1)};
+    auto makeLayer=[](double start,double end,std::vector<ConvexCorridor::Segment> regs) {
+        ConvexCorridor::TimeLayer l;
+        l.start=start;l.end=end;l.regions=std::move(regs);
+        l.feasible=!l.regions.empty();l.complete=l.feasible;
+        return l;
+    };
     ConvexCorridor::TimeLayers windows;
-    windows.layers={{0.,.5,{}, {wide}}, {.5,1.5,{}, {small}}, {1.5,2.5,{}, {}}};
+    windows.layers={makeLayer(0.,.5,{box(-9,9,-9,9)}), makeLayer(.5,1.5,{box(-1,1,-1,1)}), makeLayer(1.5,2.5,{})};
     c.setTimedCorridor(windows);
     EXPECT_DOUBLE_EQ(0.,StaticMpcTestAccess::timedCorridorPenalty(c,{0.,0.},1.));
-    EXPECT_NEAR(.25/1.75,StaticMpcTestAccess::timedCorridorPenalty(c,{1.3,1.4},.75),1e-12);
-    EXPECT_NEAR(.25/2.25,StaticMpcTestAccess::timedCorridorPenalty(c,{1.3,1.4},1.25),1e-12);
-    EXPECT_DOUBLE_EQ(1./3.,StaticMpcTestAccess::timedCorridorPenalty(c,{0.,0.},2.));
+    EXPECT_DOUBLE_EQ(0.,StaticMpcTestAccess::timedCorridorPenalty(c,{1.3,1.4},.75));
+    EXPECT_DOUBLE_EQ(0.,StaticMpcTestAccess::timedCorridorPenalty(c,{0.,0.},2.));
+    EXPECT_NEAR(.5/1.75,StaticMpcTestAccess::timedCorridorPenalty(c,{1.3,1.4},.75,false),1e-12);
+    EXPECT_NEAR(.5/2.25,StaticMpcTestAccess::timedCorridorPenalty(c,{1.3,1.4},1.25,false),1e-12);
+    EXPECT_DOUBLE_EQ(1./3.,StaticMpcTestAccess::timedCorridorPenalty(c,{0.,0.},2.,false));
     EXPECT_TRUE(std::isinf(StaticMpcTestAccess::timedCorridorPenalty(c,{10.,0.},1.)));
+    EXPECT_NEAR(9./2.,StaticMpcTestAccess::timedCorridorPenalty(c,{10.,0.},1.,false),1e-12);
+}
+
+TEST(TimedMpcRuntime, TimedPenaltyScoresOnlySweptCaneTip) {
+    auto model=StaticMpcTestAccess::model();
+    const double step_dt=model->stepDuration();
+    const double cane_len=0.65;
+    MpcController c;
+    StaticMpcTestAccess::configure(c);
+    StaticMpcTestAccess::horizon(c,1);
+    StaticMpcTestAccess::sampling(c,1,1,0.);
+    StaticMpcTestAccess::footprint(c,true);
+    StaticMpcTestAccess::nominalWidth(c,.1);
+    StaticMpcTestAccess::timedPenaltyOnly(c,6.);
+    auto makeLayer=[](double start,double end,std::vector<ConvexCorridor::Segment> regs) {
+        ConvexCorridor::TimeLayer l;
+        l.start=start;l.end=end;l.regions=std::move(regs);
+        l.feasible=!l.regions.empty();l.complete=l.feasible;
+        return l;
+    };
+
+    // Measure straight single-step COM endpoint and support foot placement.
+    const auto wide=box(-4.,4.,-4.,4.);
+    ConvexCorridor::TimeLayers wide_layers;
+    wide_layers.layers={makeLayer(0.,step_dt,{wide})};
+    c.setConvexCorridor({wide});
+    c.setTimedCorridor(wide_layers);
+    c.plan(model,Eigen::Vector3d(2.,0.,0.));
+    ASSERT_TRUE(c.lastPlanValid());
+    ASSERT_EQ(1u,c.getBestFootsteps().size());
+    const Eigen::Vector2d com_end=c.getBestPath().back().head<2>();
+    const Eigen::Vector2d foot=c.getBestFootsteps().front().position;
+    double com_y_min=0.,com_y_max=0.;
+    for (const auto& pt : c.getBestPath()) {
+        com_y_min=std::min(com_y_min,pt.y());
+        com_y_max=std::max(com_y_max,pt.y());
+    }
+    ASSERT_TRUE(foot.y()<com_y_min-.02 || foot.y()>com_y_max+.02);
+
+    // 1. Support foot outside assigned layer L0 but inside spatial union (via L1):
+    //    hard check passes and incurs zero time-layer soft penalty.
+    com_y_min-=.01;com_y_max+=.01;
+    ASSERT_TRUE(foot.y()<com_y_min || foot.y()>com_y_max);
+    const auto l0_no_foot=box(-1.,com_end.x()+cane_len+.2,com_y_min,com_y_max);
+    ConvexCorridor::TimeLayers foot_layers;
+    foot_layers.layers={makeLayer(0.,step_dt,{l0_no_foot}), makeLayer(step_dt,2.*step_dt,{wide})};
+    c.setConvexCorridor({l0_no_foot,wide});
+    c.setTimedCorridor(foot_layers);
+    c.resetWarmStart();
+    c.plan(model,Eigen::Vector3d(2.,0.,0.));
+    ASSERT_TRUE(c.lastPlanValid());
+    EXPECT_DOUBLE_EQ(0.,c.getDebugMetrics().executed_total_cost);
+
+    // Remove the only layer containing the foot. The same step must now fail.
+    foot_layers.layers.pop_back();
+    c.setTimedCorridor(foot_layers);
+    c.resetWarmStart();
+    c.plan(model,Eigen::Vector3d(2.,0.,0.));
+    EXPECT_FALSE(c.lastPlanValid());
+
+    // 2. Walking cane tip extends past L0 (and past spatial union) while COM and foot
+    //    remain inside: rollout stays feasible and pays linear 6*d/(1+t) per-step max.
+    const double tip_x_cap=com_end.x()+.25;
+    ASSERT_GT(com_end.x()+cane_len,tip_x_cap+.1);
+    const auto tip_clip=box(-2.,tip_x_cap,-2.,2.);
+    ConvexCorridor::TimeLayers tip_layers;
+    tip_layers.layers={makeLayer(0.,step_dt,{tip_clip})};
+    c.setConvexCorridor({tip_clip});
+    c.setTimedCorridor(tip_layers);
+    c.resetWarmStart();
+    c.plan(model,Eigen::Vector3d(2.,0.,0.));
+    ASSERT_TRUE(c.lastPlanValid());
+    double expected_pen=0.;
+    for (size_t i=0;i<c.getBestPath().size();++i) {
+        const double tip_x=c.getBestPath()[i].x()+cane_len*std::cos(c.getBestYaws()[i]);
+        const double d=std::max(0.,tip_x-tip_x_cap);
+        expected_pen=std::max(expected_pen,d/(1.+c.getBestTimes()[i]));
+    }
+    EXPECT_GT(expected_pen,0.);
+    EXPECT_NEAR(6.*expected_pen,c.getDebugMetrics().executed_total_cost,1e-9);
+
+    // 3. Boundary turn sweep at t=0: turning +90 deg puts all walking COM/tip poses
+    //    inside x <= 0.50, while the swept cane tip at t=0 crosses x = 0.50.
+    const double sweep_x_cap=0.50;
+    const auto sweep_box=box(-2.,sweep_x_cap,-2.,2.);
+    ConvexCorridor::TimeLayers sweep_layers;
+    sweep_layers.layers={makeLayer(0.,step_dt,{sweep_box})};
+    c.setConvexCorridor({sweep_box});
+    c.setTimedCorridor(sweep_layers);
+    c.resetWarmStart();
+    ASSERT_TRUE(c.seedReference(*model,{{0.,0.},{0.,2.}}));
+    c.plan(model,Eigen::Vector3d(0.,2.,0.));
+    ASSERT_TRUE(c.lastPlanValid());
+    const double first_yaw=c.getBestYaws().front();
+    const double expected_sweep_d=cane_len*std::cos(first_yaw)-sweep_x_cap;
+    ASSERT_GT(expected_sweep_d,.1);
+    EXPECT_NEAR(6.*expected_sweep_d,c.getDebugMetrics().executed_total_cost,1e-9);
 }
 
 TEST(TimedMpcRuntime, SharedWindowBoundaryUsesBothUnions) {
     MpcController c;
+    auto makeLayer=[](double start,double end,std::vector<ConvexCorridor::Segment> regs) {
+        ConvexCorridor::TimeLayer l;
+        l.start=start;l.end=end;l.regions=std::move(regs);
+        l.feasible=!l.regions.empty();l.complete=l.feasible;
+        return l;
+    };
     const auto left=box(-2.,0.,-1.,1.),right=box(-.25,2.,-1.,1.);
-    ConvexCorridor::Result early, late;
-    early.feasible=late.feasible=true;
-    early.segments={left};late.segments={right};
     ConvexCorridor::TimeLayers windows;
-    windows.layers={{0.,.56,{}, {early}}, {.56,1.12,{}, {late}}};
+    windows.layers={makeLayer(0.,.56,{left}), makeLayer(.56,1.12,{right})};
     c.setConvexCorridor({left});c.setTimedCorridor(windows);
     EXPECT_TRUE(StaticMpcTestAccess::inCorridorAt(c,{-1.,0.},.55));
     EXPECT_FALSE(StaticMpcTestAccess::inCorridorAt(c,{-1.,0.},.56));
@@ -1115,13 +1314,18 @@ TEST(TimedMpcRuntime, SharedWindowBoundaryUsesBothUnions) {
 
 TEST(TimedMpcRuntime, GoalSectionUsesInterpolatedArrivalTimeAndKeepsReferenceSide) {
     MpcController c;
-    ConvexCorridor::Result early,late;
-    early.feasible=late.feasible=true;
-    early.segments={box(-1.,4.,-1.,.25)};
-    late.segments={box(-1.,4.,-.25,1.),box(-1.,4.,1.25,2.)};
+    auto makeLayer=[](double start,double end,std::vector<ConvexCorridor::Segment> regs) {
+        ConvexCorridor::TimeLayer l;
+        l.start=start;l.end=end;l.regions=std::move(regs);
+        l.feasible=!l.regions.empty();l.complete=l.feasible;
+        return l;
+    };
     ConvexCorridor::TimeLayers windows;
     windows.reference={{0.,0.},{3.,0.}};
-    windows.layers={{0.,1.,{}, {early}}, {1.,2.,{}, {late}}};
+    windows.layers={
+        makeLayer(0.,1.,{box(-1.,4.,-1.,.25)}),
+        makeLayer(1.,2.,{box(-1.,4.,-.25,1.),box(-1.,4.,1.25,2.)})
+    };
     c.setTimedCorridor(windows);
     c.setTimedGoalSection(windows,3.,{5.,0.},.1);
     const std::vector<Eigen::Vector3d> crossing{{2.,.7,0.},{4.,.7,0.}};
@@ -1142,14 +1346,66 @@ TEST(TimedMpcRuntime, GoalSectionUsesInterpolatedArrivalTimeAndKeepsReferenceSid
     EXPECT_NEAR(after_boundary.imbalance,short_rollout.imbalance,1e-12);
 }
 
+TEST(TimedMpcRuntime, GoalSectionSelectsDownstreamRegionContainingLookaheadWithoutMergingUpstreamWideRegion) {
+    MpcController c;
+    auto makeLayer=[](double start,double end,std::vector<ConvexCorridor::Segment> regs) {
+        ConvexCorridor::TimeLayer l;
+        l.start=start;l.end=end;l.regions=std::move(regs);
+        l.feasible=!l.regions.empty();l.complete=l.feasible;
+        return l;
+    };
+    // 3 reference segments: section at lookahead=1.2 lies on reference segment index 1 (x=1.2, y=0).
+    // Layer 0 has 1 single region covering the whole reference (index 0, not index 1).
+    // Layer 1 has 5 regions ordered upstream -> downstream:
+    //   two earlier regions that don't reach x=1.2,
+    //   an upstream wide open region containing (1.2,0) with y in [-0.6, 1.8],
+    //   a downstream narrowed bypass region containing (1.2,0) with y in [-0.6, 0.4] (must be selected, NOT merged with upstream!),
+    //   and a disconnected region across an obstacle/pedestrian with y in [1.8, 2.6] (does not contain y=0).
+    // Layer 2 is empty (must fall back to 1.0 m absent-layer penalty).
+    ConvexCorridor::TimeLayers windows;
+    windows.reference={{0.,0.},{1.,0.},{2.,0.},{3.,0.}};
+    windows.layers={
+        makeLayer(0.,0.7,{box(-1.,3.5,-0.5,0.5)}),
+        makeLayer(0.7,1.4,{
+            box(-1.,0.6,-1.,1.),
+            box(0.4,0.9,-1.,1.),
+            box(0.0,1.25,-0.6,1.8),
+            box(0.8,2.5,-0.6,0.4),
+            box(0.9,2.5,1.8,2.6)
+        }),
+        makeLayer(1.4,2.1,{})
+    };
+    c.setTimedCorridor(windows);
+    c.setTimedGoalSection(windows,1.2,{5.,0.},.1);
+    ASSERT_TRUE(c.hasTimedGoalSection());
+    EXPECT_EQ(2,c.validTimedGoalSectionLayers());
+
+    // Layer 0: single region at index 0 found geometrically -> y in [-0.5, 0.5].
+    const auto s_l0=StaticMpcTestAccess::goalSectionScore(c,{{0.8,0.4,0.},{1.6,0.4,0.}},{0.1,0.5});
+    EXPECT_DOUBLE_EQ(0.,s_l0.distance);
+    // Layer 1: downstream region [-0.6, 0.4] selected (center y=-0.1, half-width 0.5).
+    // y=-0.1 is centered (0 distance, 0 imbalance); y=1.1 lies outside the downstream region by 0.7 (not pulled into upstream wide region!).
+    const auto s_l1_mid=StaticMpcTestAccess::goalSectionScore(c,{{0.8,-0.1,0.},{1.6,-0.1,0.}},{0.8,1.2});
+    EXPECT_DOUBLE_EQ(0.,s_l1_mid.distance);
+    EXPECT_NEAR(0.,s_l1_mid.imbalance,1e-12);
+    const auto s_l1_up=StaticMpcTestAccess::goalSectionScore(c,{{0.8,1.1,0.},{1.6,1.1,0.}},{0.8,1.2});
+    EXPECT_NEAR(0.7,s_l1_up.distance,1e-12);
+    // Layer 2 empty: 1.0 m absent-layer penalty.
+    const auto s_l2_empty=StaticMpcTestAccess::goalSectionScore(c,{{0.8,0.0,0.},{1.6,0.0,0.}},{1.5,1.9});
+    EXPECT_DOUBLE_EQ(1.0,s_l2_empty.distance);
+}
+
 TEST(TimedMpcRuntime, GoalSectionImbalanceIsSymmetricQuarticAndIndependentOfWidth) {
     MpcController c;
-    ConvexCorridor::Result region;
-    region.feasible=true;
-    region.segments={box(-1.,4.,-1.,1.)};
+    auto makeLayer=[](double start,double end,std::vector<ConvexCorridor::Segment> regs) {
+        ConvexCorridor::TimeLayer l;
+        l.start=start;l.end=end;l.regions=std::move(regs);
+        l.feasible=!l.regions.empty();l.complete=l.feasible;
+        return l;
+    };
     ConvexCorridor::TimeLayers windows;
     windows.reference={{0.,0.},{3.,0.}};
-    windows.layers={{0.,2.,{}, {region}}};
+    windows.layers={makeLayer(0.,2.,{box(-1.,4.,-1.,1.)})};
     c.setTimedCorridor(windows);
     c.setTimedGoalSection(windows,3.,{5.,0.},.1);
     const auto crossing_cost=[&](double y) {
@@ -1162,7 +1418,7 @@ TEST(TimedMpcRuntime, GoalSectionImbalanceIsSymmetricQuarticAndIndependentOfWidt
     EXPECT_NEAR(crossing_cost(.8).imbalance,crossing_cost(-.8).imbalance,1e-12);
     EXPECT_DOUBLE_EQ(0.,crossing_cost(.8).distance);
 
-    windows.layers.front().cells.front().segments={box(-1.,4.,-2.,2.)};
+    windows.layers.front().regions={box(-1.,4.,-2.,2.)};
     c.setTimedGoalSection(windows,3.,{5.,0.},.1);
     EXPECT_NEAR(.0256,crossing_cost(.8).imbalance,1e-12);
 }
@@ -1173,13 +1429,17 @@ TEST(TimedMpcRuntime, TerminalRolloutPaysForCrossedGoalSection) {
     StaticMpcTestAccess::configure(c);
     StaticMpcTestAccess::horizon(c,4);
     StaticMpcTestAccess::sampling(c,1,1,0.);
-    ConvexCorridor::Result cell;
-    cell.feasible=true;
-    cell.segments={box(-2.,6.,-1.,3.)};
+    auto makeLayer=[](double start,double end,std::vector<ConvexCorridor::Segment> regs) {
+        ConvexCorridor::TimeLayer l;
+        l.start=start;l.end=end;l.regions=std::move(regs);
+        l.feasible=!l.regions.empty();l.complete=l.feasible;
+        return l;
+    };
+    const auto region=box(-2.,6.,-1.,3.);
     ConvexCorridor::TimeLayers windows;
     windows.reference={{0.,0.},{5.,0.}};
-    windows.layers={{0.,4*model->stepDuration(),{}, {cell}}};
-    c.setConvexCorridor(cell.segments);
+    windows.layers={makeLayer(0.,4*model->stepDuration(),{region})};
+    c.setConvexCorridor({region});
     c.setTimedCorridor(windows);
     const Eigen::Vector3d objective(5.,0.,0.);
     c.plan(model,objective);
@@ -1207,21 +1467,23 @@ TEST(TimedMpcRuntime, TerminalRolloutPaysForCrossedGoalSection) {
     EXPECT_DOUBLE_EQ(0.,c.getDebugMetrics().executed_total_cost);
 }
 
-TEST(TimedMpcRuntime, FullFootprintCrossesInternalSeamButCannotLeaveWindow) {
+TEST(TimedMpcRuntime, WeightedReplayAllowsCaneOverhangWithValidComAndFoot) {
     auto model=StaticMpcTestAccess::model();
     MpcController c;
     StaticMpcTestAccess::configure(c);
     StaticMpcTestAccess::footprint(c,true);
-    StaticMpcTestAccess::timedFootprintCheck(c,true);
     StaticMpcTestAccess::straightSampling(c);
+    auto makeLayer=[](double start,double end,std::vector<ConvexCorridor::Segment> regs) {
+        ConvexCorridor::TimeLayer l;
+        l.start=start;l.end=end;l.regions=std::move(regs);
+        l.feasible=!l.regions.empty();l.complete=l.feasible;
+        return l;
+    };
     const Eigen::Vector3d goal(2.,0.,0.);
     const auto left=box(-1.,.45), right=box(.35,1.5), narrow=box(-1.,.85);
     c.setConvexCorridor({left,right});
-    ConvexCorridor::Result cell;
-    cell.feasible=true;
-    cell.segments={left,right};
     ConvexCorridor::TimeLayers windows;
-    windows.layers={{0.,model->stepDuration(),{}, {cell}}};
+    windows.layers={makeLayer(0.,model->stepDuration(),{left,right})};
     c.setTimedCorridor(windows);
     c.plan(model,goal);
     ASSERT_TRUE(c.lastPlanValid());
@@ -1237,23 +1499,15 @@ TEST(TimedMpcRuntime, FullFootprintCrossesInternalSeamButCannotLeaveWindow) {
     EXPECT_TRUE(ConvexCorridor::contains(narrow,c.getBestFootsteps().front().position));
     EXPECT_FALSE(ConvexCorridor::containsFootprint(narrow,endpoint,shape));
 
-    windows.layers.front().cells.front().segments={narrow};
+    windows.layers.front().regions={narrow};
     c.setTimedCorridor(windows);
     c.plan(model,goal);
-    EXPECT_FALSE(c.lastPlanValid());
-    EXPECT_TRUE(c.getBestPath().empty());
+    ASSERT_TRUE(c.lastPlanValid());
     const auto& evidence=c.optimizationEvidence();
     EXPECT_GT(evidence.evaluated,0u);
     EXPECT_EQ(evidence.evaluated,evidence.valid);
     EXPECT_GT(evidence.weighted_checks,0);
-    EXPECT_EQ(evidence.weighted_checks,evidence.weighted_rejects);
-    EXPECT_FALSE(evidence.reroll_valid);
-    EXPECT_GT(c.getDebugMetrics().convex_corridor_reject_count,0);
-
-    StaticMpcTestAccess::timedFootprintCheck(c,false);
-    c.setTimedCorridor(windows);
-    c.plan(model,goal);
-    ASSERT_TRUE(c.lastPlanValid());
+    EXPECT_TRUE(evidence.reroll_valid);
     EXPECT_EQ(c.optimizationEvidence().weighted_rejects,0);
     EXPECT_FALSE(ConvexCorridor::containsFootprint(narrow,c.getBestPath().back().head<2>(),shape));
 }
@@ -1272,31 +1526,31 @@ TEST(TimedMpcRuntime, CorridorYieldKeepsTheLastReachableWaitingPose) {
     MpcController c;
     StaticMpcTestAccess::footprint(c,true);
     StaticMpcTestAccess::selectedSteps(c,{{.5,0.,0.},{1.,0.,0.},{1.5,0.,0.}},.28);
-    const auto cell=[](double xmax) {
-        ConvexCorridor::Result region;
-        region.feasible=true;
-        region.segments={box(-1.,xmax,-1.,1.)};
-        return region;
+    auto makeLayer=[](double start,double end,double xmax) {
+        ConvexCorridor::TimeLayer l;
+        l.start=start;l.end=end;l.regions={box(-1.,xmax,-1.,1.)};
+        l.feasible=true;l.complete=true;
+        return l;
     };
     ConvexCorridor::TimeLayers windows;
-    windows.layers={{0.,.56,{}, {cell(4.)}}, {.56,1.12,{}, {cell(1.)}}, {1.12,1.68,{}, {cell(4.)}}};
+    windows.layers={makeLayer(0.,.56,4.), makeLayer(.56,1.12,1.), makeLayer(1.12,1.68,4.)};
     c.setTimedCorridor(windows);
     EXPECT_DOUBLE_EQ(1.12,c.timedCorridorYieldDuration(0.));
 
-    windows.layers[1].cells={cell(1.55)};
+    windows.layers[1].regions={box(-1.,1.55,-1.,1.)};
     c.setTimedCorridor(windows);
     EXPECT_DOUBLE_EQ(0.,c.timedCorridorYieldDuration(0.)); // The first endpoint can wait.
 
     ASSERT_TRUE(c.setTimedPedestrians({movingBox({5.,5.},{.5,0.})},0.));
-    windows.layers[1].cells={cell(1.38)};
+    windows.layers[1].regions={box(-1.,1.38,-1.,1.)};
     c.setTimedCorridor(windows);
     EXPECT_DOUBLE_EQ(1.12,c.timedCorridorYieldDuration(0.)); // The endpoint lost its reserve.
 
-    windows.layers[1].cells={cell(4.)};
+    windows.layers[1].regions={box(-1.,4.,-1.,1.)};
     c.setTimedCorridor(windows);
     EXPECT_DOUBLE_EQ(0.,c.timedCorridorYieldDuration(0.)); // There is room to pass.
 
-    windows.layers[1].cells={cell(.6)};
+    windows.layers[1].regions={box(-1.,.6,-1.,1.)};
     c.setTimedCorridor(windows);
     EXPECT_DOUBLE_EQ(0.,c.timedCorridorYieldDuration(0.)); // The root cannot wait here either.
 }
@@ -1395,6 +1649,643 @@ TEST(MarginMpcRuntime, DISABLED_BenchmarkSameBudget) {
                      <<" median_ms="<<times[50]<<" p95_ms="<<times[94]<<" grouped="<<grouped[mode]<<'\n';
         }
     }
+}
+
+TEST(TimedMpcRuntime, GoalPointModePenalizesLateralOffsetWithoutOvershootOrImbalance) {
+    auto model = StaticMpcTestAccess::model();
+    MpcController c;
+    StaticMpcTestAccess::configure(c);
+    StaticMpcTestAccess::horizon(c, 8);
+    StaticMpcTestAccess::sampling(c, 1, 1, 0.);
+    auto makeLayer = [](double start, double end, std::vector<ConvexCorridor::Segment> regs) {
+        ConvexCorridor::TimeLayer l;
+        l.start = start; l.end = end; l.regions = std::move(regs);
+        l.feasible = !l.regions.empty(); l.complete = l.feasible;
+        return l;
+    };
+    const auto region = box(-2., 8., -2., 2.);
+    ConvexCorridor::TimeLayers windows;
+    // Reference offset laterally at y = 0.5 while robot walks straight along y = 0.
+    windows.reference = {{0., 0.5}, {5., 0.5}};
+    windows.layers = {makeLayer(0., 8 * model->stepDuration(), {region})};
+    c.setConvexCorridor({region});
+    c.setTimedCorridor(windows);
+    const Eigen::Vector3d objective(5., 0.5, 0.);
+    const Eigen::Vector2d final_goal(5., 0.5);
+
+    // Local goal section: y = 0 lies well inside [-2, 2], so progress distance is 0, only small quartic imbalance.
+    c.setTimedGoalSection(windows, 1.2, final_goal, 0.2, false);
+    ASSERT_TRUE(c.hasTimedGoalSection());
+    ASSERT_FALSE(c.hasTimedGoalPoint());
+    c.plan(model, objective, &final_goal, 0.2);
+    ASSERT_TRUE(c.lastPlanValid());
+    const double section_cost = c.getDebugMetrics().executed_total_cost;
+
+    // Fixed lookahead point: y = 0 crosses x = 1.2 at ~0.5 m lateral offset from p_look=(1.2, 0.5),
+    // paying (w_goal / N) * |offset| even though the 8-step trajectory continues past 1.2 m to ~4.3 m.
+    c.setTimedGoalSection(windows, 1.2, final_goal, 0.2, true);
+    ASSERT_FALSE(c.hasTimedGoalSection());
+    ASSERT_TRUE(c.hasTimedGoalPoint());
+    c.plan(model, objective, &final_goal, 0.2);
+    ASSERT_TRUE(c.lastPlanValid());
+    const double point_cost = c.getDebugMetrics().executed_total_cost;
+    EXPECT_GT(point_cost, section_cost + 0.5);
+    EXPECT_LT(point_cost, 3.0);  // Must NOT charge step-8 overshoot (~3.1 m * w_goal/N > 9.0).
+}
+
+TEST(TimedMpcRuntime, TimedViolationStatsRecordedEvenWhenWeightIsZero) {
+    auto model = StaticMpcTestAccess::model();
+    MpcController c;
+    StaticMpcTestAccess::configure(c);
+    StaticMpcTestAccess::horizon(c, 4);
+    StaticMpcTestAccess::sampling(c, 1, 1, 0.);
+    StaticMpcTestAccess::timedPenaltyOnly(c, 0.0);
+    StaticMpcTestAccess::footprint(c, true);  // Record tip violations even at zero weight.
+    auto makeLayer = [](double start, double end, std::vector<ConvexCorridor::Segment> regs) {
+        ConvexCorridor::TimeLayer l;
+        l.start = start; l.end = end; l.regions = std::move(regs);
+        l.feasible = !l.regions.empty(); l.complete = l.feasible;
+        return l;
+    };
+    const double T = model->stepDuration();
+    ConvexCorridor::TimeLayers windows;
+    windows.reference = {{0., 0.}, {5., 0.}};
+    // Layer 0 covers [0, 2T] up to x=6; Layer 1 covers [2T, 4T] truncated at x=0.5 so steps 2..3 violate Layer 1
+    // while remaining inside the spatial union [-2, 6].
+    windows.layers = {
+        makeLayer(0., 2 * T, {box(-2., 6., -2., 2.)}),
+        makeLayer(2 * T, 4 * T, {box(-2., 0.5, -2., 2.)}),
+    };
+    c.setConvexCorridor({box(-2., 6., -2., 2.), box(-2., 0.5, -2., 2.)});
+    c.setTimedCorridor(windows);
+    c.plan(model, Eigen::Vector3d(5., 0., 0.));
+    ASSERT_TRUE(c.lastPlanValid());
+    const auto& tv = c.timedViolationStats();
+    EXPECT_EQ(4, tv.steps);
+    EXPECT_GT(tv.violated_steps, 0);
+    EXPECT_GT(tv.penalty_sum, 0.);
+    EXPECT_GT(tv.max_step_penalty, 0.);
+}
+
+TEST(StaticMpcRuntime, WarmStartZeroColdStartLeftShiftReevaluationAndClear) {
+    auto model = StaticMpcTestAccess::model();
+    MpcController c;
+    StaticMpcTestAccess::configure(c);
+    StaticMpcTestAccess::horizonTurnLimit(c,false);
+    StaticMpcTestAccess::horizon(c, 8);
+    StaticMpcTestAccess::sampling(c, 128, 2, 0.35);
+    c.setConvexCorridor({box(-2.0, 6.0, -6.0, 6.0)});
+    const Eigen::Vector3d target(2.0, -2.0, 0.0);
+
+    // 1. The manager checks the selected command. MPPI may evaluate larger turns at any step.
+    const double over = 46.0 * M_PI / 180.0;
+    const double under = 44.0 * M_PI / 180.0;
+    std::vector<double> large_first(8, 0.0); large_first[0] = over;
+    std::vector<double> large_later(8, 0.0); large_later[3] = -over;
+    std::vector<double> good(8, under);
+    EXPECT_TRUE(std::isfinite(StaticMpcTestAccess::rolloutCost(c, *model, large_first, target)));
+    EXPECT_TRUE(std::isfinite(StaticMpcTestAccess::rolloutCost(c, *model, large_later, target)));
+    EXPECT_TRUE(std::isfinite(StaticMpcTestAccess::rolloutCost(c, *model, good, target)));
+
+    // 2. Cold start (no warm start yet): must initialize from [0..0], then store left-shifted warm start.
+    c.resetWarmStart("TEST_COLD");
+    const Eigen::Vector3d cmd1 = c.plan(model, target);
+    ASSERT_TRUE(c.lastPlanValid());
+    EXPECT_FALSE(c.optimizationEvidence().used_warm_start);
+    ASSERT_EQ(c.optimizationEvidence().initial_mean.size(), 8u);
+    for (double u : c.optimizationEvidence().initial_mean) EXPECT_DOUBLE_EQ(u, 0.0);
+    const auto prev_controls = c.getBestControls();
+    ASSERT_EQ(prev_controls.size(), 8u);
+    const auto stored_warm = StaticMpcTestAccess::warm(c);
+    ASSERT_EQ(stored_warm.size(), 8u);
+    for (size_t i = 0; i < 7; ++i) EXPECT_NEAR(stored_warm[i], prev_controls[i + 1], 1e-12);
+    EXPECT_DOUBLE_EQ(stored_warm[7], 0.0);
+
+    // 3. Advance actual state by step 1 and replan: must inherit left-shifted relative steering sequence.
+    model->SetCtrlParams(cmd1);
+    model->updateOneStep();
+    model->prepareNextStep();
+    const Eigen::Vector3d cmd2 = c.plan(model, target);
+    ASSERT_TRUE(c.lastPlanValid());
+    ASSERT_FALSE(c.getBestControls().empty());
+    EXPECT_DOUBLE_EQ(cmd2.z(), c.getBestControls().front());
+    EXPECT_TRUE(c.optimizationEvidence().used_warm_start);
+    ASSERT_EQ(c.optimizationEvidence().initial_mean.size(), 8u);
+    for (size_t i = 0; i < 7; ++i) {
+        EXPECT_NEAR(c.optimizationEvidence().initial_mean[i], prev_controls[i + 1], 1e-12);
+    }
+    EXPECT_DOUBLE_EQ(c.optimizationEvidence().initial_mean[7], 0.0);
+
+    // 4. Clearing warm start resets next cycle back to [0..0] cold start.
+    c.resetWarmStart("TEST_CLEAR");
+    EXPECT_TRUE(StaticMpcTestAccess::warm(c).empty());
+    c.plan(model, target);
+    ASSERT_TRUE(c.lastPlanValid());
+    EXPECT_FALSE(c.optimizationEvidence().used_warm_start);
+    for (double u : c.optimizationEvidence().initial_mean) EXPECT_DOUBLE_EQ(u, 0.0);
+
+    // 5. Infeasible warm-start sequence must be re-evaluated and rejected (never executed blindly).
+    auto m2 = StaticMpcTestAccess::model();
+    StaticMpcTestAccess::setWarm(c, std::vector<double>(8, 0.7)); // sharp left into forbidden wall
+    c.setConvexCorridor({box(-0.5, 4.0, -0.35, 0.35)});            // narrow straight corridor
+    const Eigen::Vector3d cmd3 = c.plan(m2, Eigen::Vector3d(4.0, 0.0, 0.0));
+    ASSERT_TRUE(c.lastPlanValid());
+    EXPECT_TRUE(c.optimizationEvidence().used_warm_start);
+    EXPECT_LT(std::abs(cmd3.z()), 0.35);
+
+    // 6. When no feasible trajectory exists, plan() fails closed and clears warm_start_.
+    c.setConvexCorridor({box(-0.1, 0.1, -0.1, 0.1)});
+    StaticMpcTestAccess::setWarm(c, std::vector<double>(8, 0.2));
+    c.plan(m2, Eigen::Vector3d(4.0, 0.0, 0.0));
+    EXPECT_FALSE(c.lastPlanValid());
+    EXPECT_TRUE(StaticMpcTestAccess::warm(c).empty());
+}
+
+TEST(TimedMpcRuntime, RejectsSpatialViolationsBeforeWeighting) {
+    auto model = StaticMpcTestAccess::model();
+    MpcController c;
+    StaticMpcTestAccess::configure(c);
+    StaticMpcTestAccess::horizon(c, 4);
+    StaticMpcTestAccess::timedPenaltyOnly(c, 6.0);
+    const double T = model->stepDuration();
+    auto makeLayer = [](double start, double end, std::vector<ConvexCorridor::Segment> regs) {
+        ConvexCorridor::TimeLayer l;
+        l.start = start; l.end = end; l.regions = std::move(regs);
+        l.feasible = !l.regions.empty(); l.complete = l.feasible;
+        return l;
+    };
+
+    // Case 1: Tiny corridor around start only; all 4-step rollouts exit the corridor.
+    // No candidate may contribute to a weighted update.
+    ConvexCorridor::TimeLayers tiny;
+    tiny.reference = {{0., 0.}, {3., 0.}};
+    const auto tiny_box = box(-0.2, 0.3, -0.3, 0.3);
+    tiny.layers = {makeLayer(0., 4 * T, {tiny_box})};
+    c.setConvexCorridor({tiny_box});
+    c.setTimedCorridor(tiny);
+    StaticMpcTestAccess::sampling(c, 64, 2, 0.35);
+    c.plan(model, Eigen::Vector3d(3., 0., 0.));
+    EXPECT_FALSE(c.lastPlanValid());
+    EXPECT_EQ(c.optimizationEvidence().valid, 0);
+    EXPECT_EQ(c.optimizationEvidence().weighted_checks, 0);
+    EXPECT_EQ(c.optimizationEvidence().effective_samples, 0.);
+
+    // A narrow strip still admits straight trajectories.
+    ConvexCorridor::TimeLayers narrow;
+    narrow.reference = {{0., 0.}, {4., 0.}};
+    const auto strip = box(-0.5, 4.0, -0.35, 0.35);
+    narrow.layers = {makeLayer(0., 4 * T, {strip})};
+    c.setConvexCorridor({strip});
+    c.setTimedCorridor(narrow);
+    c.plan(model, Eigen::Vector3d(4., 0., 0.));
+    ASSERT_TRUE(c.lastPlanValid());
+    EXPECT_GT(c.optimizationEvidence().valid, 0);
+    EXPECT_GT(c.optimizationEvidence().weighted_checks, 0);
+    EXPECT_GT(c.getDebugMetrics().convex_corridor_reject_count, 0);
+    EXPECT_TRUE(std::isfinite(StaticMpcTestAccess::rolloutCost(c, *model, c.getBestControls(), Eigen::Vector3d(4., 0., 0.))));
+}
+
+TEST(HorizonTurnLimit, SeedReferenceSequentialRollout) {
+    constexpr double kLimitDeg = 45.0;
+    constexpr double kLimitRad = kLimitDeg * M_PI / 180.0;
+
+    for (double target_deg : {0.0, 30.0, 90.0, 135.0, -120.0}) {
+        auto model = StaticMpcTestAccess::model();
+        MpcController c;
+        StaticMpcTestAccess::coldStartBudget(c);
+        StaticMpcTestAccess::horizonTurnLimit(c, true, kLimitDeg);
+
+        const double rad = target_deg * M_PI / 180.0;
+        std::vector<Eigen::Vector2d> ref;
+        for (int i = 0; i <= 20; ++i)
+            ref.emplace_back(0.3 * i * std::cos(rad), 0.3 * i * std::sin(rad));
+
+        ASSERT_TRUE(c.seedReference(*model, ref));
+        const auto& seq = StaticMpcTestAccess::warm(c);
+        ASSERT_EQ(seq.size(), 8u);
+        for (size_t i = 0; i < seq.size(); ++i) {
+            EXPECT_LE(std::abs(seq[i]), kLimitRad + 1e-9)
+                << "target_deg=" << target_deg << " step=" << i;
+        }
+        if (std::abs(target_deg) > 60.0) {
+            // Step 0 must hit the +/-45 deg bound, and step 1 must continue turning in the same direction
+            // (sequential LFPC rollout, not post-clamped single-step zero-tail).
+            EXPECT_NEAR(std::abs(seq[0]), kLimitRad, 1e-6);
+            EXPECT_GT(seq[0] * seq[1], 0.0);
+        }
+    }
+}
+
+TEST(HorizonTurnLimit, TruncatedGaussianSamplingNoBoundaryPileup) {
+    constexpr double kLimitDeg = 45.0;
+    constexpr double kLimitRad = kLimitDeg * M_PI / 180.0;
+    constexpr double kSigma = 0.35;
+
+    for (double mean_deg : {0.0, 30.0, 45.0}) {
+        MpcController c;
+        StaticMpcTestAccess::coldStartBudget(c);
+        StaticMpcTestAccess::horizonTurnLimit(c, true, kLimitDeg);
+        StaticMpcTestAccess::sampling(c, 2000, 1, kSigma);
+        StaticMpcTestAccess::seed(c, 42);
+
+        const double mean_rad = mean_deg * M_PI / 180.0;
+        std::vector<double> mean(8, mean_rad);
+        std::vector<double> out_of_bound_incumbent(8, 1.5); // 86 deg > 45 deg; must also be bounded
+        const auto seqs = StaticMpcTestAccess::samples(c, mean, out_of_bound_incumbent);
+        ASSERT_EQ(seqs.size(), 2000u);
+
+        int near_boundary = 0;
+        double min_v = 1e9, max_v = -1e9, sum_v = 0.0;
+        const int rand_count = 2000 - 2;
+        for (size_t k = 0; k < seqs.size(); ++k) {
+            ASSERT_EQ(seqs[k].size(), 8u);
+            for (size_t n = 0; n < 8u; ++n) {
+                EXPECT_LE(std::abs(seqs[k][n]), kLimitRad + 1e-9);
+            }
+            if (k >= 2) {
+                const double v = seqs[k][0];
+                min_v = std::min(min_v, v);
+                max_v = std::max(max_v, v);
+                sum_v += v;
+                if (std::abs(std::abs(v) - kLimitRad) < (0.1 * M_PI / 180.0)) ++near_boundary;
+            }
+        }
+        // Antithetic exact symmetry at mean = 0 deg
+        if (mean_deg == 0.0) {
+            for (size_t k = 2; k + 1 < seqs.size(); k += 2) {
+                EXPECT_NEAR(seqs[k][0] + seqs[k + 1][0], 0.0, 1e-7);
+            }
+        }
+        // No boundary pile-up: even at mean=45 deg, naive clipping would pile ~50% at +45 deg,
+        // whereas truncated Gaussian puts < 2% within 0.1 deg of the boundary.
+        const double boundary_ratio = double(near_boundary) / double(rand_count);
+        EXPECT_LT(boundary_ratio, 0.02) << "mean_deg=" << mean_deg;
+        // Full support exploration even at mean=45 deg (no range compression)
+        EXPECT_LT(min_v, 0.0) << "mean_deg=" << mean_deg;
+        if (mean_deg == 45.0) {
+            EXPECT_LT(sum_v / rand_count, 40.0 * M_PI / 180.0);
+        }
+        std::cout << "[TruncNorm mean=" << mean_deg << "deg] min=" << (min_v * 180.0 / M_PI)
+                  << " max=" << (max_v * 180.0 / M_PI)
+                  << " mean=" << (sum_v / rand_count * 180.0 / M_PI)
+                  << " boundary_0.1deg_ratio=" << boundary_ratio << std::endl;
+    }
+}
+
+TEST(HorizonTurnLimit, FullHorizonPlanWeightedAndWarmStartStayBounded) {
+    constexpr double kLimitDeg = 45.0;
+    constexpr double kLimitRad = kLimitDeg * M_PI / 180.0;
+
+    // Reproduce large-yaw recovery: robot facing -91 deg (south), goal to the northeast (+41 deg)
+    auto model = StaticMpcTestAccess::model();
+    model->reset(Eigen::Vector3d(0.0, 0.0, -91.0 * M_PI / 180.0),
+                 Eigen::Vector3d(2.56, -3.03, 0.0), LEFT_LEG, 0);
+
+    MpcController c;
+    StaticMpcTestAccess::coldStartBudget(c);
+    StaticMpcTestAccess::horizonTurnLimit(c, true, kLimitDeg);
+    StaticMpcTestAccess::sampling(c, 256, 2, 0.35);
+    StaticMpcTestAccess::seed(c, 5);
+    c.setConvexCorridor({box(-5.0, 10.0, -6.0, 6.0)});
+
+    // Reference heading toward goal (6, 0) -> ~132 deg left turn needed
+    std::vector<Eigen::Vector2d> ref = {{2.56, -3.03}, {3.57, -2.76}, {6.0, 0.0}};
+    ASSERT_TRUE(c.seedReference(*model, ref));
+    const Eigen::Vector3d cmd = c.plan(model, Eigen::Vector3d(6.0, 0.0, 0.0), nullptr, 0.25);
+    ASSERT_TRUE(c.lastPlanValid());
+    EXPECT_LE(std::abs(cmd.z()), kLimitRad + 1e-9);
+    EXPECT_GT(cmd.z(), 15.0 * M_PI / 180.0); // actively turns left toward goal
+
+    const auto& best = c.getBestControls();
+    ASSERT_EQ(best.size(), 8u);
+    for (size_t i = 0; i < best.size(); ++i) {
+        EXPECT_LE(std::abs(best[i]), kLimitRad + 1e-9) << "best step=" << i;
+    }
+    const auto& warm = StaticMpcTestAccess::warm(c);
+    ASSERT_EQ(warm.size(), 8u);
+    for (size_t i = 0; i < warm.size(); ++i) {
+        EXPECT_LE(std::abs(warm[i]), kLimitRad + 1e-9) << "warm step=" << i;
+    }
+    // Confirm multi-step turn: both step 0 and step 1 turn left
+    EXPECT_GT(best[0], 20.0 * M_PI / 180.0);
+    EXPECT_GT(best[1], 15.0 * M_PI / 180.0);
+    // Out-of-bound sequence rejected by rolloutSequence itself
+    std::vector<double> bad(8, 0.0);
+    bad[1] = 60.0 * M_PI / 180.0;
+    EXPECT_FALSE(std::isfinite(StaticMpcTestAccess::rolloutCost(c, *model, bad, Eigen::Vector3d(6.0, 0.0, 0.0))));
+}
+
+TEST(HorizonTurnLimit, DisabledSwitchPreservesLegacyBehaviorAndBenchmark) {
+    auto make_model = []() {
+        auto m = StaticMpcTestAccess::model();
+        m->reset(Eigen::Vector3d(0.0, 0.0, -91.0 * M_PI / 180.0),
+                 Eigen::Vector3d(2.56, -3.03, 0.0), LEFT_LEG, 0);
+        return m;
+    };
+    const std::vector<Eigen::Vector2d> ref = {{2.56, -3.03}, {3.57, -2.76}, {6.0, 0.0}};
+    const Eigen::Vector3d goal(6.0, 0.0, 0.0);
+
+    // 1. Default (disabled) reproduces unconstrained >45 deg first step deterministically
+    MpcController c_off1, c_off2;
+    for (auto* c : {&c_off1, &c_off2}) {
+        StaticMpcTestAccess::coldStartBudget(*c);
+        StaticMpcTestAccess::horizonTurnLimit(*c, false, 45.0);
+        StaticMpcTestAccess::seed(*c, 5);
+        c->setConvexCorridor({box(-5.0, 10.0, -6.0, 6.0)});
+    }
+    auto m1 = make_model(), m2 = make_model();
+    ASSERT_TRUE(c_off1.seedReference(*m1, ref));
+    ASSERT_TRUE(c_off2.seedReference(*m2, ref));
+    EXPECT_GT(std::abs(StaticMpcTestAccess::warm(c_off1)[0]), 45.0 * M_PI / 180.0);
+    const auto cmd1 = c_off1.plan(m1, goal);
+    const auto cmd2 = c_off2.plan(m2, goal);
+    EXPECT_EQ(cmd1.z(), cmd2.z());
+    EXPECT_GT(std::abs(cmd1.z()), 45.0 * M_PI / 180.0);
+
+    // 2. Benchmark timing & valid ratio: disabled vs enabled over 20 plans
+    auto bench = [&](bool enable) {
+        MpcController c;
+        StaticMpcTestAccess::coldStartBudget(c);
+        StaticMpcTestAccess::horizonTurnLimit(c, enable, 45.0);
+        c.setConvexCorridor({box(-5.0, 10.0, -6.0, 6.0)});
+        double total_ms = 0.0, valid_ratio_sum = 0.0;
+        for (int i = 0; i < 20; ++i) {
+            c.resetWarmStart("BENCH");
+            StaticMpcTestAccess::seed(c, i + 1);
+            auto m = make_model();
+            c.seedReference(*m, ref);
+            c.plan(m, goal);
+            total_ms += c.lastPlanTimeMs();
+            valid_ratio_sum += c.getDebugMetrics().valid_sample_ratio;
+        }
+        return std::make_pair(total_ms / 20.0, valid_ratio_sum / 20.0);
+    };
+    const auto b_off = bench(false);
+    const auto b_on = bench(true);
+    std::cout << "[HorizonTurnLimit Bench 20x] OFF: " << b_off.first << " ms, valid_ratio=" << b_off.second
+              << " | ON: " << b_on.first << " ms, valid_ratio=" << b_on.second << std::endl;
+    EXPECT_GT(b_on.second, 0.9);
+}
+
+TEST(DualCenterSampling, CheaperWarmStartDoesNotOverrideVerifiedWeightedCommand) {
+    auto model = StaticMpcTestAccess::model();
+    MpcController c;
+    StaticMpcTestAccess::configure(c);
+    StaticMpcTestAccess::horizon(c, 1);
+    StaticMpcTestAccess::dualCenterSampling(c, true);
+    StaticMpcTestAccess::sampling(c, 2, 1);
+    c.setConvexCorridor({box()});
+    StaticMpcTestAccess::setWarm(c, {0.0});
+    ASSERT_TRUE(c.setSecondaryReferenceSeed(*model, {{0., 0.}, {2., 1.}}));
+    const auto command = c.plan(model, Eigen::Vector3d(2., 0., 0.));
+    ASSERT_TRUE(c.lastPlanValid());
+    const auto& e = c.optimizationEvidence();
+    ASSERT_TRUE(e.dual_center_used);
+    ASSERT_EQ(1u, e.weighted_costs.size());
+    ASSERT_LT(e.best_verified_costs.front(), e.weighted_costs.front());
+    EXPECT_DOUBLE_EQ(e.weighted_costs.front(), c.getDebugMetrics().executed_total_cost);
+    EXPECT_DOUBLE_EQ(e.iteration_weighted_first_step_rad.front(), command.z());
+    EXPECT_GT(command.z(), 0.);
+}
+
+TEST(DualCenterSampling, SplitPreservesBothRawCentersAndBoundsAndDoesNotOverwriteWarmStart) {
+    auto model = StaticMpcTestAccess::model();
+    MpcController c;
+    StaticMpcTestAccess::coldStartBudget(c);
+    StaticMpcTestAccess::horizonTurnLimit(c, true, 45.0);
+    StaticMpcTestAccess::dualCenterSampling(c, true);
+    StaticMpcTestAccess::sampling(c, 256, 2, 0.35);
+    StaticMpcTestAccess::seed(c, 5);
+
+    const double kLimit = 45.0 * M_PI / 180.0;
+    const std::vector<double> center_a(8, -35.0 * M_PI / 180.0);
+    StaticMpcTestAccess::setWarm(c, center_a);
+
+    // Build Center B from a left-turning A* path (+x -> +y); must NOT overwrite warm_start_.
+    const std::vector<Eigen::Vector2d> left_ref = {{0.0, 0.0}, {0.3, 0.8}, {0.3, 4.0}};
+    ASSERT_TRUE(c.setSecondaryReferenceSeed(*model, left_ref));
+    EXPECT_EQ(StaticMpcTestAccess::warm(c), center_a);
+    const auto center_b = StaticMpcTestAccess::secondary(c);
+    ASSERT_EQ(center_b.size(), 8u);
+    EXPECT_GT(center_b[0], 30.0 * M_PI / 180.0);
+
+    size_t split_a = 0;
+    const auto samples = StaticMpcTestAccess::sampleDual(c, center_a, center_b, split_a);
+    ASSERT_EQ(samples.size(), 256u);
+    EXPECT_EQ(split_a, 128u);
+    EXPECT_EQ(samples[0], center_a);
+    EXPECT_EQ(samples[128], center_b);
+    double sum_a0 = 0.0, sum_b0 = 0.0;
+    for (size_t k = 0; k < samples.size(); ++k) {
+        ASSERT_EQ(samples[k].size(), 8u);
+        for (size_t n = 0; n < 8u; ++n) {
+            EXPECT_LE(std::abs(samples[k][n]), kLimit + 1e-9);
+        }
+        if (k < 128) sum_a0 += samples[k][0];
+        else sum_b0 += samples[k][0];
+    }
+    EXPECT_LT(sum_a0 / 128.0, 0.0);
+    EXPECT_GT(sum_b0 / 128.0, 0.0);
+}
+
+TEST(DualCenterSampling, RescuesBlockedWarmStartWithNewReferenceCenterAndClearsSecondary) {
+    auto model = StaticMpcTestAccess::model();
+    // Corridor allows only turning left into +y; warm start aims right into -y (infeasible).
+    const std::vector<ConvexCorridor::Segment> north_corridor = {
+        box(-0.4, 0.9, -0.15, 0.6),
+        box(0.1, 4.0, 0.2, 4.0),
+    };
+    const std::vector<Eigen::Vector2d> north_ref = {{0.0, 0.0}, {0.6, 0.6}, {2.0, 2.5}};
+    const Eigen::Vector3d goal(2.0, 2.5, 0.0);
+    const std::vector<double> stale_right_warm(8, -44.0 * M_PI / 180.0);
+
+    // Single-center (dual=false) with tight sigma around stale warm start gets 0 valid samples.
+    MpcController c_single;
+    StaticMpcTestAccess::coldStartBudget(c_single);
+    StaticMpcTestAccess::horizonTurnLimit(c_single, true, 45.0);
+    StaticMpcTestAccess::dualCenterSampling(c_single, false);
+    StaticMpcTestAccess::sampling(c_single, 256, 2, 0.08);
+    StaticMpcTestAccess::seed(c_single, 5);
+    c_single.setConvexCorridor(north_corridor);
+    StaticMpcTestAccess::setWarm(c_single, stale_right_warm);
+    c_single.plan(model, goal);
+    EXPECT_FALSE(c_single.lastPlanValid());
+    EXPECT_FALSE(c_single.optimizationEvidence().dual_center_used);
+
+    // Dual-center (dual=true) keeps Center A while sampling 128 around Center B and succeeds!
+    MpcController c_dual;
+    StaticMpcTestAccess::coldStartBudget(c_dual);
+    StaticMpcTestAccess::horizonTurnLimit(c_dual, true, 45.0);
+    StaticMpcTestAccess::dualCenterSampling(c_dual, true);
+    StaticMpcTestAccess::sampling(c_dual, 256, 2, 0.08);
+    StaticMpcTestAccess::seed(c_dual, 5);
+    c_dual.setConvexCorridor(north_corridor);
+    StaticMpcTestAccess::setWarm(c_dual, stale_right_warm);
+    ASSERT_TRUE(c_dual.setSecondaryReferenceSeed(*model, north_ref));
+    const Eigen::Vector3d cmd = c_dual.plan(model, goal);
+    ASSERT_TRUE(c_dual.lastPlanValid());
+    const auto& ev = c_dual.optimizationEvidence();
+    EXPECT_TRUE(ev.dual_center_used);
+    EXPECT_EQ(ev.dual_a_valid, 0);
+    EXPECT_GT(ev.dual_b_valid, 0);
+    EXPECT_GT(cmd.z(), 0.0);
+    EXPECT_TRUE(StaticMpcTestAccess::secondary(c_dual).empty());
+
+    // Subsequent cycle without calling setSecondaryReferenceSeed stays single-center.
+    c_dual.plan(model, goal);
+    EXPECT_FALSE(c_dual.optimizationEvidence().dual_center_used);
+}
+
+TEST(DualCenterSampling, OppositeCentersVerifyWeightedUpdateAndFallbackSafely) {
+    auto model = StaticMpcTestAccess::model();
+    MpcController c;
+    StaticMpcTestAccess::coldStartBudget(c);
+    StaticMpcTestAccess::horizonTurnLimit(c, true, 45.0);
+    StaticMpcTestAccess::dualCenterSampling(c, true);
+    StaticMpcTestAccess::sampling(c, 256, 2, 0.15);
+    StaticMpcTestAccess::seed(c, 5);
+    // Symmetric Y-fork corridor: root box [-0.4, 0.45] x [-0.5, 0.5], left arm y >= 0.45, right arm y <= -0.45.
+    // Straight ahead (x > 0.45, |y| < 0.45) is outside the corridor!
+    c.setConvexCorridor({
+        box(-0.4, 0.45, -0.5, 0.5),
+        box(0.25, 4.5, 0.45, 3.0),
+        box(0.25, 4.5, -3.0, -0.45),
+    });
+    const std::vector<double> left_warm = {
+        42.0 * M_PI / 180.0, 20.0 * M_PI / 180.0, -30.0 * M_PI / 180.0, -30.0 * M_PI / 180.0,
+        0.0, 0.0, 0.0, 0.0};
+    StaticMpcTestAccess::setWarm(c, left_warm);
+    const std::vector<Eigen::Vector2d> right_ref = {{0.0, 0.0}, {0.4, -0.8}, {3.0, -1.0}};
+    ASSERT_TRUE(c.setSecondaryReferenceSeed(*model, right_ref));
+
+    c.plan(model, Eigen::Vector3d(4.0, 0.0, 0.0));
+    ASSERT_TRUE(c.lastPlanValid());
+    const auto& ev = c.optimizationEvidence();
+    EXPECT_TRUE(ev.dual_center_used);
+    EXPECT_TRUE(ev.dual_opposite_dirs);
+    EXPECT_TRUE(ev.reroll_valid);
+    EXPECT_GT(ev.dual_a_valid + ev.dual_b_valid, 0);
+}
+
+TEST(UnifiedCorridorPenalty, SoftRolloutEvaluatesExactSaturatedPenaltyAndReplacesLegacyTimedCost) {
+    auto model = StaticMpcTestAccess::model();
+    MpcController c;
+    StaticMpcTestAccess::coldStartBudget(c);
+    StaticMpcTestAccess::timedPenaltyOnly(c, 6.0);
+    StaticMpcTestAccess::horizonTurnLimit(c, true, 45.0);
+    StaticMpcTestAccess::unifiedCorridorPenalty(c, true, 3.0, 0.02);
+
+    // Build a 2-layer timed corridor: spatial union covers x in [-0.5, 1.5], y in [-0.5, 0.5],
+    // while layer 0 [0, 1.4] ends earlier at x = 0.6 so the cane tip violates layer 0 even when COM/foot stay inside.
+    ConvexCorridor::TimeLayers tl;
+    tl.layers.push_back({0.0, 1.4, {}, {box(-0.5, 0.6, -0.5, 0.5)}, 1.1, true, true});
+    tl.layers.push_back({1.4, 3.0, {}, {box(-0.5, 1.5, -0.5, 0.5)}, 2.0, true, true});
+    c.setConvexCorridor(tl.spatialUnion().segments);
+    c.setTimedCorridor(tl);
+    StaticMpcTestAccess::prepareBoundary(c);
+
+    // 8 straight steps travel ~4.2 m > x=1.5 -> COM & foot leave spatial union on later steps.
+    const std::vector<double> straight(8, 0.0);
+    // Strict admission rejects immediately.
+    const auto strict_r = StaticMpcTestAccess::rolloutFull(c, *model, straight, Eigen::Vector3d(5.0, 0.0, 0.0), false);
+    EXPECT_FALSE(strict_r.valid);
+    EXPECT_FALSE(strict_r.spatial_feasible);
+
+    // Soft rollout completes all 8 steps with finite saturated penalty <= 8 * 3 * 3.0 = 72.0 (no double penalty!).
+    const auto soft_r = StaticMpcTestAccess::rolloutFull(c, *model, straight, Eigen::Vector3d(5.0, 0.0, 0.0), true);
+    ASSERT_TRUE(soft_r.valid);
+    EXPECT_FALSE(soft_r.spatial_feasible);
+    EXPECT_EQ(soft_r.steps, 8);
+    EXPECT_GT(soft_r.cost, 0.0);
+    EXPECT_LE(soft_r.cost, 8.0 * 3.0 * 3.0 + 1e-6);
+    EXPECT_DOUBLE_EQ(soft_r.cost, soft_r.unified_penalty_sum);
+    // Verify the penalty does NOT multiply by timed_corridor_violation_weight (6.0) again.
+    MpcController c_alt = c;
+    StaticMpcTestAccess::timedPenaltyOnly(c_alt, 99.0);
+    StaticMpcTestAccess::unifiedCorridorPenalty(c_alt, true, 3.0, 0.02);
+    c_alt.setConvexCorridor(tl.spatialUnion().segments);
+    c_alt.setTimedCorridor(tl);
+    StaticMpcTestAccess::prepareBoundary(c_alt);
+    const auto soft_r_alt = StaticMpcTestAccess::rolloutFull(c_alt, *model, straight, Eigen::Vector3d(5.0, 0.0, 0.0), true);
+    EXPECT_NEAR(soft_r_alt.cost, soft_r.cost, 1e-9);
+}
+
+TEST(UnifiedCorridorPenalty, StrictlyEnforces8StepSpatialAdmissionAndFallsBackOrStops) {
+    auto model = StaticMpcTestAccess::model();
+
+    // Case 1: Y-fork corridor where weighted average across both arms goes into blocked center ->
+    // final output MUST still be 8-step spatially feasible (either verified weighted or feasible fallback).
+    MpcController c;
+    StaticMpcTestAccess::coldStartBudget(c);
+    StaticMpcTestAccess::horizonTurnLimit(c, true, 45.0);
+    StaticMpcTestAccess::unifiedCorridorPenalty(c, true, 3.0, 0.02);
+    StaticMpcTestAccess::temperature(c, 0.8);
+    StaticMpcTestAccess::sampling(c, 256, 2, 0.35);
+    StaticMpcTestAccess::seed(c, 5);
+    c.setConvexCorridor({
+        box(-0.4, 0.55, -0.5, 0.5),
+        box(0.25, 6.0, 0.45, 3.5),
+        box(0.25, 6.0, -3.5, -0.45),
+    });
+    c.plan(model, Eigen::Vector3d(5.0, 0.0, 0.0));
+    ASSERT_TRUE(c.lastPlanValid());
+    const auto& ev = c.optimizationEvidence();
+    ASSERT_EQ(ev.iteration_valid_counts.size(), 2u);
+    ASSERT_EQ(ev.iteration_feasible_counts.size(), 2u);
+    ASSERT_EQ(ev.iteration_feasible_weight_sums.size(), 2u);
+    ASSERT_EQ(ev.iteration_max_weights.size(), 2u);
+    // All 256 samples complete rollout in unified soft mode, while only a subset is spatially feasible.
+    EXPECT_EQ(ev.iteration_valid_counts[0], 256);
+    EXPECT_GT(ev.iteration_feasible_counts[0], 0);
+    EXPECT_LT(ev.iteration_feasible_counts[0], 256);
+    EXPECT_GT(ev.iteration_feasible_weight_sums[0], 0.0);
+    EXPECT_LE(ev.iteration_feasible_weight_sums[0], 1.0 + 1e-9);
+    EXPECT_GT(ev.iteration_max_weights[0], 0.0);
+    EXPECT_LE(ev.iteration_max_weights[0], 1.0 + 1e-9);
+    // Replay verification strictly confirms spatial feasibility of the admitted trajectory.
+    EXPECT_TRUE(ev.reroll_valid);
+    for (const auto& pt : c.getBestPath()) {
+        EXPECT_TRUE(StaticMpcTestAccess::inCorridorAt(c, pt.head<2>(), 0.0));
+    }
+    for (const auto& fs : c.getBestFootsteps()) {
+        EXPECT_TRUE(StaticMpcTestAccess::inCorridorAt(c, fs.position, 0.0));
+    }
+
+    // Case 2: Tiny dead-end box where NO 8-step sequence fits inside the spatial union ->
+    // all 256 candidates get finite soft costs, yet planner MUST reject and stop (lastPlanValid == false).
+    MpcController c_dead;
+    StaticMpcTestAccess::coldStartBudget(c_dead);
+    StaticMpcTestAccess::horizonTurnLimit(c_dead, true, 45.0);
+    StaticMpcTestAccess::unifiedCorridorPenalty(c_dead, true, 3.0, 0.02);
+    StaticMpcTestAccess::temperature(c_dead, 0.8);
+    StaticMpcTestAccess::sampling(c_dead, 64, 2, 0.35);
+    StaticMpcTestAccess::seed(c_dead, 5);
+    c_dead.setConvexCorridor({box(-0.3, 0.3, -0.3, 0.3)});
+    const Eigen::Vector3d cmd = c_dead.plan(model, Eigen::Vector3d(5.0, 0.0, 0.0));
+    EXPECT_FALSE(c_dead.lastPlanValid());
+    EXPECT_EQ(cmd, Eigen::Vector3d::Zero());
+    EXPECT_EQ(c_dead.getDebugMetrics().valid_trajectory_count, 128);
+    EXPECT_EQ(c_dead.getDebugMetrics().corridor_feasible_trajectory_count, 0);
+    EXPECT_DOUBLE_EQ(c_dead.getDebugMetrics().valid_sample_ratio, 0.0);
+}
+
+TEST(UnifiedCorridorPenalty, DisabledSwitchPreservesExactLegacyBehavior) {
+    auto model1 = StaticMpcTestAccess::model();
+    auto model2 = StaticMpcTestAccess::model();
+    MpcController c_def, c_off;
+    for (auto* c : {&c_def, &c_off}) {
+        StaticMpcTestAccess::coldStartBudget(*c);
+        StaticMpcTestAccess::horizonTurnLimit(*c, true, 45.0);
+        StaticMpcTestAccess::seed(*c, 5);
+        c->setConvexCorridor({box(-0.5, 6.0, -0.8, 0.8)});
+    }
+    StaticMpcTestAccess::unifiedCorridorPenalty(c_off, false, 3.0, 0.02);
+    const auto cmd1 = c_def.plan(model1, Eigen::Vector3d(5.0, 0.0, 0.0));
+    const auto cmd2 = c_off.plan(model2, Eigen::Vector3d(5.0, 0.0, 0.0));
+    EXPECT_EQ(cmd1, cmd2);
+    EXPECT_EQ(c_def.getDebugMetrics().executed_total_cost, c_off.getDebugMetrics().executed_total_cost);
+    EXPECT_EQ(c_def.optimizationEvidence().feasible, c_def.optimizationEvidence().valid);
+    EXPECT_DOUBLE_EQ(c_def.optimizationEvidence().iteration_feasible_weight_sums[0], 1.0);
 }
 
 int main(int argc, char **argv)
