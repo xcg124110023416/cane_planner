@@ -1,10 +1,37 @@
 #include <path_searching/lfpc.h>
+#include <cmath>
+#include <limits>
 
 using namespace std;
 using namespace Eigen;
 
 namespace cane_planner
 {
+    namespace
+    {
+        struct PhaseSampling
+        {
+            int count;
+            double duration;
+        };
+
+        PhaseSampling phaseSampling(double support, double dt)
+        {
+            if (!std::isfinite(support) || !std::isfinite(dt) || support <= 0. || dt <= 0.)
+                return {0, 0.};
+            const double ratio = support / dt;
+            if (!std::isfinite(ratio)) return {0, 0.};
+            // Decimal intervals such as 0.35 / 0.07 can land one ULP below 5.
+            // Only snap roundoff near an integer. Keep whole intervals otherwise.
+            const double nearest = std::round(ratio);
+            const bool integral = std::abs(ratio - nearest) <=
+                                  4. * std::numeric_limits<double>::epsilon() * ratio;
+            const double count = integral ? nearest : std::floor(ratio);
+            if (count < 1. || count > 10000.) return {0, 0.};
+            return {static_cast<int>(count), integral ? support : count * dt};
+        }
+    }
+
     LFPC::LFPC()
     {
         // cycle init params
@@ -84,11 +111,10 @@ namespace cane_planner
     }
     void LFPC::updateOneStep()
     {
-        // 在一个支撑相中需要计算的离散时间点数量
-        // 如t_sup_ = 0.35s (支撑相持续时间), delta_t_ = 0.07s (离散步长)
-        // 保持现有截断规则；浮点除法可能少一个采样，时间戳记录实际积分时刻。
-        int swing_data_len = int(t_sup_ / delta_t_);
-        
+        const auto sampling = phaseSampling(t_sup_, delta_t_);
+        if (!sampling.count) return;
+        const double start = t_;
+
         // 使用当前的初始速度 vx_0_, vy_0_ 来计算下一步脚的着地位置
         // vx_0_, vy_0_ 是质心的全局速度（在本支撑相开始时的速度）
         auto state_f = calculateLFPC(vx_0_, vy_0_);//初始均为0，根据当前速度预测下一步脚的落点
@@ -107,9 +133,9 @@ namespace cane_planner
         
         // 在支撑相期间，逐时间步长计算质心轨迹
         // 从COM_pos_出发，用x_0_和y_0_计算最终到support_leg_pos_的轨迹
-        for (int i = 0; i < swing_data_len; i++)
+        for (int i = 1; i <= sampling.count; ++i)
         {
-            updateOneDt();//按 LIPM 方程推进质心的运动
+            updateOneDtForOnce(start + (i == sampling.count ? sampling.duration : i * delta_t_));
             step_path_.push_back(COM_pos_);//保存本步质心轨迹
             step_times_.push_back(t_);
         }
@@ -122,8 +148,7 @@ namespace cane_planner
 
     double LFPC::stepDuration() const
     {
-        if(!std::isfinite(t_sup_) || !std::isfinite(delta_t_) || delta_t_<=0. || t_sup_<=0. || t_sup_/delta_t_>10000.)return 0.;
-        return int(t_sup_/delta_t_)*delta_t_;
+        return phaseSampling(t_sup_, delta_t_).duration;
     }
 
     bool LFPC::sampleControlledStep(const Vector3d& control,double elapsed,LFPC& output) const
@@ -196,20 +221,6 @@ namespace cane_planner
         return next_iter_state;
     }
     // -------------------------------------private function------------------------------------//
-    void LFPC::updateOneDt()
-    {
-        t_ += delta_t_;//一直累加...直到下轮reset重置为0
-        Vector4d iter_state = calculateXtVt(t_);
-        x_t_ = iter_state(0);
-        vx_t_ = iter_state(1);
-        y_t_ = iter_state(2);
-        vy_t_ = iter_state(3);
-
-        COM_pos_(0) = x_t_ + support_leg_pos_(0);
-        COM_pos_(1) = y_t_ + support_leg_pos_(1);
-        COM_pos_(2) = collision_ ? collision_->getSliceHeight() : 0.0;
-    }
-
     void LFPC::updateOneDtForOnce(double t)
     {
         t_ = t;

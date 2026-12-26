@@ -53,7 +53,6 @@ namespace cane_planner
         Vector2d calculateLFPC(double vx, double vy);
         Vector4d calculateXtVt(double t);
         Vector4d calculateFinalState();
-        void updateOneDt();
         void updateOneDtForOnce(double t);
 
     public:
