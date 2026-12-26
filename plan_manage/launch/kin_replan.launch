@@ -24,7 +24,7 @@
     <!-- <arg name="odometry_topic" value="/plvins_estimator/odometry" /> -->
     <!-- odom from fast-lio -->
     <arg name="odometry_topic" value="/Odometry" />
-    <arg name="convex_corridor_local_radius" default="3.0"/>
+    <arg name="convex_corridor_local_radius" default="1.5"/>
     <arg name="convex_corridor_max_segment_length" default="1.0"/>
 
     <include file="$(find realsense2_camera)/launch/rs_rgbd.launch"/>

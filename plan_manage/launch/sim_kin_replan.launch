@@ -7,7 +7,7 @@
     <arg name="convex_corridor_preview_length" default="20.0"/>
     <arg name="convex_corridor_preview_period" default="0.2"/>
     <arg name="timed_corridor_preview" default="false"/>
-    <arg name="timed_corridor_max_segments" default="3"/>
+    <arg name="timed_corridor_max_segments" default="5"/>
     <arg name="timed_corridor_max_segment_length" default="1.0"/>
     <arg name="human_cane_enabled" default="true"/>
     <arg name="human_cane_body_radius" default="0.25"/>
@@ -22,18 +22,30 @@
     <arg name="mpc_timed_rollout_reject" default="false"/>
     <arg name="astar_sando_heatmap" default="$(eval arg('planner') == 3)"/>
     <arg name="astar_sando_pedestrian_heat_weight" default="4.0"/>
+    <arg name="astar_sando_time_attenuation_enable" default="false"/>
+    <arg name="astar_sando_time_attenuation_v_ref" default="1.4"/>
+    <arg name="astar_sando_time_attenuation_sigma_t" default="0.8"/>
     <arg name="mpc_timed_corridor_enable" default="$(arg astar_sando_heatmap)"/>
     <arg name="mpc_timed_corridor_yield_enable" default="false"/>
+    <arg name="mpc_first_step_turn_limit_deg" default="45.0"/>
+    <arg name="mpc_horizon_turn_limit_enable" default="true"/>
+    <arg name="mpc_point_corridor_enable" default="true"/>
+    <arg name="mpc_keep_warm_start_on_replan" default="false"/>
+    <arg name="mpc_dual_center_sampling_enable" default="false"/>
+    <arg name="mpc_unified_corridor_penalty_enable" default="false"/>
+    <arg name="mpc_unified_corridor_penalty_weight" default="3.0"/>
+    <arg name="mpc_unified_corridor_penalty_eps" default="0.02"/>
+    <arg name="mpc_temperature" default="0.4"/>
+    <arg name="mpc_stop_recovery_cycles" default="3"/>
     <arg name="mpc_timed_goal_section_enable" default="$(arg astar_sando_heatmap)"/>
     <arg name="mpc_timed_goal_balance_weight" default="1.0"/>
-    <arg name="mpc_timed_corridor_footprint_check" default="false"/>
     <arg name="mpc_timed_corridor_violation_weight" default="6.0"/>
     <arg name="mpc_timed_collision_enable" default="true"/>
     <arg name="mpc_timed_robot_radius" default="0.25"/>
     <!-- Optional human steering response; ideal execution remains the default. -->
     <arg name="human_response_enable" default="false"/>
     <arg name="human_reaction_delay" default="0.3"/>
-    <arg name="mpc_lookahead_dist" default="$(eval 1.2 if arg('planner') == 3 and arg('astar_sando_heatmap') and arg('mpc_timed_corridor_enable') and arg('mpc_timed_goal_section_enable') else 3.0)"/>
+    <arg name="mpc_lookahead_dist" default="$(eval 1.2 if arg('planner') == 3 and arg('astar_sando_heatmap') and arg('mpc_timed_corridor_enable') else 3.0)"/>
     <arg name="visualize" default="true"/>
     <!-- MPC ablation switches for lightweight simulation. -->
     <arg name="mpc_w_risk" default="0.0"/>
@@ -48,6 +60,16 @@
     <arg name="mpc_w_corridor_margin" default="6.0"/>
     <arg name="mpc_w_steer" default="0.5"/>
     <arg name="mpc_w_dapi" default="0.2"/>
+    <arg name="mpc_sigma_api" default="$(eval 0.35 if arg('planner') == 3 else 0.15)"/>
+    <arg name="kinastar_dynamic_risk_enable" default="false"/>
+    <arg name="kinastar_current_pedestrian_occupancy_enable" default="true"/>
+    <arg name="kinastar_pedestrian_prediction_enable" default="false"/>
+    <arg name="kinastar_pedestrian_prediction_horizon" default="2.8"/>
+    <arg name="kinastar_pedestrian_max_age" default="0.5"/>
+    <arg name="wpg_match_gait" default="false"/>
+    <arg name="kinastar_current_pedestrian_margin" default="0.03"/>
+    <arg name="kinastar_current_pedestrian_weight" default="0.0"/>
+    <arg name="kinastar_current_pedestrian_influence" default="0.0"/>
     <arg name="mpc_random_seed" default="0"/>
     <arg name="mpc_passing_mode_enable" default="false"/>
     <arg name="mpc_passing_interact_dist" default="2.8"/>
@@ -72,7 +94,7 @@
     <arg name="mpc_interaction_cpa_dist" default="0.8"/>
     <arg name="mpc_interaction_use_cpa_check" default="true"/>
     <arg name="map_odom_override_topic" default="/sim_odom"/>
-    <arg name="convex_corridor_local_radius" default="3.0"/>
+    <arg name="convex_corridor_local_radius" default="1.5"/>
     <arg name="convex_corridor_max_segment_length" default="1.0"/>
     <arg name="pedestrian_source" default="deterministic"/> <!-- deterministic|pedsim; optional pedsim source launched separately -->
     <arg name="use_pedestrians" default="$(eval arg('planner') != 3)"/>
@@ -128,10 +150,19 @@
         <arg name="mpc_timed_rollout_reject" value="$(arg mpc_timed_rollout_reject)"/>
         <arg name="mpc_timed_corridor_enable" value="$(arg mpc_timed_corridor_enable)"/>
         <arg name="mpc_timed_corridor_yield_enable" value="$(arg mpc_timed_corridor_yield_enable)"/>
+        <arg name="mpc_first_step_turn_limit_deg" value="$(arg mpc_first_step_turn_limit_deg)"/>
+        <arg name="mpc_horizon_turn_limit_enable" value="$(arg mpc_horizon_turn_limit_enable)"/>
+        <arg name="mpc_point_corridor_enable" value="$(arg mpc_point_corridor_enable)"/>
+        <arg name="mpc_keep_warm_start_on_replan" value="$(arg mpc_keep_warm_start_on_replan)"/>
+        <arg name="mpc_dual_center_sampling_enable" value="$(arg mpc_dual_center_sampling_enable)"/>
+        <arg name="mpc_unified_corridor_penalty_enable" value="$(arg mpc_unified_corridor_penalty_enable)"/>
+        <arg name="mpc_unified_corridor_penalty_weight" value="$(arg mpc_unified_corridor_penalty_weight)"/>
+        <arg name="mpc_unified_corridor_penalty_eps" value="$(arg mpc_unified_corridor_penalty_eps)"/>
+        <arg name="mpc_temperature" value="$(arg mpc_temperature)"/>
+        <arg name="mpc_stop_recovery_cycles" value="$(arg mpc_stop_recovery_cycles)"/>
         <arg name="mpc_timed_goal_section_enable" value="$(arg mpc_timed_goal_section_enable)"/>
         <arg name="mpc_timed_goal_balance_weight" value="$(arg mpc_timed_goal_balance_weight)"/>
         <arg name="mpc_lookahead_dist" value="$(arg mpc_lookahead_dist)"/>
-        <arg name="mpc_timed_corridor_footprint_check" value="$(arg mpc_timed_corridor_footprint_check)"/>
         <arg name="mpc_timed_corridor_violation_weight" value="$(arg mpc_timed_corridor_violation_weight)"/>
         <arg name="mpc_timed_collision_enable" value="$(arg mpc_timed_collision_enable)"/>
         <arg name="mpc_timed_robot_radius" value="$(arg mpc_timed_robot_radius)"/>
@@ -161,6 +192,7 @@
         <arg name="mpc_w_corridor_margin" value="$(arg mpc_w_corridor_margin)"/>
         <arg name="mpc_w_steer" value="$(arg mpc_w_steer)"/>
         <arg name="mpc_w_dapi" value="$(arg mpc_w_dapi)"/>
+        <arg name="mpc_sigma_api" value="$(arg mpc_sigma_api)"/>
         <arg name="mpc_random_seed" value="$(arg mpc_random_seed)"/>
         <arg name="mpc_passing_mode_enable" value="$(arg mpc_passing_mode_enable)"/>
         <arg name="mpc_passing_interact_dist" value="$(arg mpc_passing_interact_dist)"/>
@@ -191,6 +223,9 @@
         <arg name="use_static_global_esdf" value="$(arg use_static_global_esdf)"/>
         <arg name="astar_sando_heatmap" value="$(arg astar_sando_heatmap)"/>
         <arg name="astar_sando_pedestrian_heat_weight" value="$(arg astar_sando_pedestrian_heat_weight)"/>
+        <arg name="astar_sando_time_attenuation_enable" value="$(arg astar_sando_time_attenuation_enable)"/>
+        <arg name="astar_sando_time_attenuation_v_ref" value="$(arg astar_sando_time_attenuation_v_ref)"/>
+        <arg name="astar_sando_time_attenuation_sigma_t" value="$(arg astar_sando_time_attenuation_sigma_t)"/>
         <arg name="planner3_disable_esdf" value="$(arg planner3_disable_esdf)"/>
         <arg name="static_map_pcd" value="$(eval arg('simulation_map_pcd') if arg('planner3_disable_esdf') else arg('static_map_pcd'))"/>
         <arg name="static_map_min_height" value="$(arg static_map_min_height)"/>
@@ -208,6 +243,15 @@
         <arg name="astar_clearance_sigma" value="$(arg astar_clearance_sigma)"/>
         <arg name="astar_pedestrian_weight" value="$(arg astar_pedestrian_weight)"/>
         <arg name="publish_static_map_debug" value="$(arg publish_static_map_debug)"/>
+        <arg name="wpg_match_gait" value="$(eval arg('planner') == 2 and arg('wpg_match_gait'))"/>
+        <arg name="kinastar_dynamic_risk_enable" value="$(arg kinastar_dynamic_risk_enable)"/>
+        <arg name="kinastar_current_pedestrian_occupancy_enable" value="$(arg kinastar_current_pedestrian_occupancy_enable)"/>
+        <arg name="kinastar_pedestrian_prediction_enable" value="$(arg kinastar_pedestrian_prediction_enable)"/>
+        <arg name="kinastar_pedestrian_prediction_horizon" value="$(arg kinastar_pedestrian_prediction_horizon)"/>
+        <arg name="kinastar_pedestrian_max_age" value="$(arg kinastar_pedestrian_max_age)"/>
+        <arg name="kinastar_current_pedestrian_margin" value="$(arg kinastar_current_pedestrian_margin)"/>
+        <arg name="kinastar_current_pedestrian_weight" value="$(arg kinastar_current_pedestrian_weight)"/>
+        <arg name="kinastar_current_pedestrian_influence" value="$(arg kinastar_current_pedestrian_influence)"/>
     </include>
     <!-- L1 controller -->
     <node pkg="plan_ctrl" type="L1_controller_v2" respawn="false" name="L1_controller_v2" output="screen">

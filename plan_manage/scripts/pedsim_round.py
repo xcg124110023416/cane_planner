@@ -190,6 +190,8 @@ def main():
     parser.add_argument('--timed-rollout-reject', action='store_true', help='Reject predicted pedestrian collisions across the full MPPI horizon')
     parser.add_argument('--timed-corridor', action='store_true', help='Explicitly enable the default Planner 3 time-layered corridor')
     parser.add_argument('--timed-corridor-yield', action='store_true', help='Test early waiting with the time-layered corridor')
+    parser.add_argument('--first-step-turn-limit-deg', type=float, help='STOP when selected first-step |turn| exceeds this degree threshold (0 disables)')
+    parser.add_argument('--stop-recovery-cycles', type=int, help='Consecutive safe planning cycles required to resume walking after STOP')
     parser.add_argument('--timed-corridor-preview', action='store_true', help='Display a preview of the time-layered walking corridor')
     parser.add_argument('--astar-pedestrian-heat-weight', type=float, help='Scale the SANDO pedestrian heat cost')
     parser.add_argument('--margin-cost', action='store_true', help='Enable Planner 3 safety-margin scoring')
@@ -213,6 +215,11 @@ def main():
     if args.astar_pedestrian_heat_weight is not None and (
             not math.isfinite(args.astar_pedestrian_heat_weight) or args.astar_pedestrian_heat_weight < 0):
         parser.error('astar-pedestrian-heat-weight must be finite and nonnegative')
+    if args.first_step_turn_limit_deg is not None and (
+            not math.isfinite(args.first_step_turn_limit_deg) or args.first_step_turn_limit_deg < 0):
+        parser.error('first-step-turn-limit-deg must be finite and nonnegative')
+    if args.stop_recovery_cycles is not None and args.stop_recovery_cycles < 1:
+        parser.error('stop-recovery-cycles must be at least 1')
     margin_config = dict(d_corridor_comfort=args.corridor_comfort,
                          w_corridor_margin=args.corridor_margin_weight)
     for key, value in margin_config.items():
@@ -232,6 +239,8 @@ def main():
         mpc_timed_rollout_reject=args.timed_rollout_reject or None,
         mpc_timed_corridor_enable=args.timed_corridor or None,
         mpc_timed_corridor_yield_enable=args.timed_corridor_yield or None,
+        mpc_first_step_turn_limit_deg=args.first_step_turn_limit_deg,
+        mpc_stop_recovery_cycles=args.stop_recovery_cycles,
         timed_corridor_preview=args.timed_corridor_preview or None,
         mpc_margin_cost_enable=args.margin_cost or None,
         mpc_passing_mode_enable=args.passing_mode or None,

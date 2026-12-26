@@ -41,14 +41,15 @@ class TrialRecord:
                              self.corridor_status.append((rospy.Time.now().to_sec(), m.data)), queue_size=100)]
         if capture:
             self.subs.append(rospy.Subscriber('/mpc/replay_input', MppiReplayInput, self.snapshot, queue_size=20))
-        self.config = {key: params[key] for key in ('mpc', 'lfpc', 'human_cane')}
+        self.config = {key: params[key] for key in ('mpc', 'lfpc', 'human_cane') if key in params}
         config = yaml.safe_dump(self.config, sort_keys=True).encode()
         self.config_hash = hashlib.sha256(config).hexdigest()
         (directory/'config.yaml').write_bytes(config)
         (directory/'planner.yaml').write_text(yaml.safe_dump(params, sort_keys=True))
 
     def arrival(self, message):
-        if '[MPC] Reached final goal' in message.msg:
+        if ('[MPC] Reached final goal' in message.msg or
+                'Reach the destination' in message.msg):
             self.arrivals.append(message.header.stamp.to_sec())
 
     def grid(self, message):
