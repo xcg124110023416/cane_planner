@@ -53,20 +53,26 @@ shared time boundaries the larger distance applies.
 The spatial union supplies the corridor for nominal first-step execution.
 Time-layered mode skips the optional corridor-union margin cost.
 
-At execution admission, `PlannerManager` enforces a first-step turn guard without
-altering MPPI optimization or costs: if the selected first-step `|control.z()|`
-exceeds `mpc/first_step_turn_limit_deg` (launch default `45.0`, `0` disables),
-the manager issues STOP (`FIRST_STEP_TURN_EXCEEDED`) and withholds execution,
-distinct from infeasible MPPI (`NO_FEASIBLE_TIMED_TRAJECTORY` /
-`NO_FEASIBLE_TRAJECTORY`) and optional `CORRIDOR_YIELD`. Once in STOP, the
+With a valid corridor, PlannerManager issues STOP when MPPI finds no
+feasible trajectory (`NO_FEASIBLE_TIMED_TRAJECTORY` or
+`NO_FEASIBLE_TRAJECTORY`). In timed mode the manager also checks the
+selected rollout, including any fallback, before issuing the first step.
+The first two support phases must keep the human-cane polygon area centroid
+inside the union of regions for each matching time layer. The point model
+uses the COM. The check uses nominal rollout times, includes turn sweeps,
+requires both layers at shared boundaries and ends at the last available
+step for a shorter terminal plan. A failure triggers `TIME_LAYER_INFEASIBLE`
+without another candidate search and resets the recovery streak.
+This point check does not certify the entire envelope or a safe waiting pose.
+Once in STOP, the
 robot holds pose, keeps refreshing observations/reference/corridor, and resumes
 walking only after `mpc/stop_recovery_cycles` (default `3`) consecutive feasible
-cycles within the turn limit and clear of predicted pedestrian overlap.
+cycles passing temporal admission and clear of predicted pedestrian overlap.
 Only the 10 Hz FSM replans during STOP. The 50 Hz execution timer cannot
 advance the streak. The planner publishes `STOP_RECOVERY_WAIT` while confirming.
 An overlap in the admission check (first step by default, full horizon with
 `timed_rollout_reject`) resets the streak and publishes `STOP_RECOVERY_OVERLAP`.
-Infeasible plans, excessive turns and invalid inputs also reset the streak.
+Infeasible plans and invalid inputs also reset the streak.
 
 The lightweight SANDO launch enables `mpc/timed_goal_section_enable` and sets
 `mpc_lookahead_dist` to 1.2 m for the timed goal section. After building the
@@ -153,8 +159,9 @@ candidate clears that sequence before seeding by default. With
 the sampling mean under the updated goal and corridor. An empty sequence
 still uses the candidate reference. A withheld command also clears
 the sequence. If no seed is available, MPPI starts from zero relative turns.
-The manager checks the selected first turn against the 45 degree default
-at execution admission. By default, MPPI applies the same bound to every predicted turn. Set `mpc_horizon_turn_limit_enable:=false` to keep only the execution guard.
+MPPI limits every predicted turn to `mpc/first_step_turn_limit_deg` (default
+45 degrees). Setting the limit to zero or disabling `mpc/horizon_turn_limit_enable`
+removes the bound for all steps, including the first.
 Spatially invalid samples receive zero weight. The time-layer penalty ranks
 valid samples.
 Seed the RNG once at initialization; reset

@@ -98,9 +98,10 @@ Fresh valid inputs may resume the checked remainder. The diagnostic preserves
 the cause and phase for analysis.
 
 `/mpc/stop_advice` and `/mpc/stop_reason` carry active advice only. The planner
-issues it for `CORRIDOR_YIELD`, excessive first-step turns or an optimization
-with a valid corridor and no feasible trajectory. During STOP the 10 Hz FSM
-requires consecutive feasible plans within the turn limit. An admission overlap
+issues it when a valid corridor has no feasible trajectory or when the
+selected plan fails the first two steps’ time-layer centroid check
+(`TIME_LAYER_INFEASIBLE`). During STOP the 10 Hz FSM
+requires consecutive feasible plans passing the same check. An admission overlap
 resets the recovery count and keeps STOP active (`STOP_RECOVERY_OVERLAP`). Unavailable steps are logged as `Step unavailable`.
 A stop reason of `OK` indicates the absence of active advice. The execution
 diagnostics separately report actual advancement and plant holds.
@@ -112,19 +113,6 @@ window and retains the same execution-age SAT check. Candidate and output rollou
 require the COM and support feet to stay in the spatial union of all windows.
 Only cane-tip window violations incur a time-discounted distance cost.
 First-step execution uses the spatial union and the execution-age SAT check.
-The lightweight simulation can enable
-`mpc_timed_corridor_yield_enable:=true` (`--timed-corridor-yield` in pedsim) to
-test yielding from the existing layers before scheduling a support phase.
-The check uses the selected rollout and finds its first footprint outside the
-matching layer. A timed obstruction must fit in another layer to establish that
-there is a change in availability. The current pose must fit in every layer until
-that obstruction clears or the prediction ends. If the certified prefix reaches
-a later support boundary with enough room to wait, execution can continue.
-For a later waiting pose, the required distance from the corridor boundary is
-the maximum observed pedestrian travel over one support phase. A yield publishes
-`CORRIDOR_YIELD`, holds the current phase boundary, and plans again using current
-observations. No resampling or separate corridor construction is needed. The
-execution-time overlap check still produces diagnostics.
 
 This certifies only sampled configured rigid-envelope poses
 under CV; no continuous swept LIPM, acceleration/turning uncertainty or physical

@@ -15,7 +15,6 @@
   <arg name="astar_sando_time_attenuation_enable" default="false"/>
   <arg name="astar_sando_time_attenuation_v_ref" default="1.4"/>
   <arg name="astar_sando_time_attenuation_sigma_t" default="0.8"/>
-  <arg name="mpc_timed_corridor_yield_enable" default="false"/>
   <arg name="timed_corridor_max_segments" default="5"/>
   <arg name="convex_corridor_local_radius" default="1.5"/>
   <arg name="mpc_timed_goal_section_enable" default="true"/>

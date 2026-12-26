@@ -35,7 +35,7 @@ public:
         double min_al = 0.05;
         double max_aw = 0.15;
         bool horizon_turn_limit_enable = true;
-        double max_turn_deg = 45.0; // shared with execution layer mpc/first_step_turn_limit_deg
+        double max_turn_deg = 45.0; // mpc/first_step_turn_limit_deg applies to every predicted step
         bool dual_center_sampling_enable = false;
 
         // Cost weights
@@ -191,8 +191,9 @@ public:
     // overlap witness. Strict callers reject overlaps in the checked interval.
     enum class AdmissionMode { Walking, StopRecovery, Strict };
     bool revalidateTimedPath(double observation_age, AdmissionMode mode = AdmissionMode::Strict);
-    // Predicted wait capped by the corridor horizon, or zero to keep normal admission.
-    double timedCorridorYieldDuration(double execution_delay) const;
+    // Final admission only. Timed plans must contain the footprint centroid
+    // throughout the first two support phases (or the shorter terminal plan).
+    bool nextStepsFitTimeLayers() const;
     const TimedPedestrianCollision& timedCollision() const { return timed_collision_; }
     double timedObservationAge() const { return timed_observation_age_; }
     const std::vector<double>& getBestTimes() const { return best_times_; }
@@ -254,7 +255,7 @@ private:
         bool valid=false, spatial_feasible=false, terminal=false;
         int steps=0;
         int timed_violation_steps=0;
-        size_t first_step_samples=0;
+        size_t first_step_samples=0, admission_samples=0;
         double cost=std::numeric_limits<double>::infinity();
         double timed_penalty_sum=0.;
         double unified_penalty_sum=0.;
@@ -329,7 +330,7 @@ private:
     // Best path from last plan
     std::vector<Eigen::Vector3d> best_path_;
     std::vector<double> best_times_;
-    size_t first_step_samples_=0;
+    size_t first_step_samples_=0, admission_samples_=0;
     std::vector<double> best_yaws_;
     std::vector<Footstep> best_footsteps_;
 

@@ -14,8 +14,6 @@ the 11 x 11 m observation window and time-layered corridors. The existing
 --timed-corridor flag is still accepted.
 --astar-pedestrian-heat-weight WEIGHT scales SANDO pedestrian heat. The default
 is 4.0. Use 1.0 for the original heat and 0.0 to clear pedestrian heat.
---timed-corridor-yield enables experimental waiting at a support boundary
-when the selected trajectory would leave a time layer and the current pose can wait.
 It refuses an occupied port and never attaches to 11311. --port PORT selects
 another unused port. --no-rviz runs without the RViz window for unattended tests.
 The entry script currently contains a machine-specific primary workspace path;

@@ -189,8 +189,7 @@ def main():
     parser.add_argument('--mpc-seed', type=int, help='Planner 3 sampling seed')
     parser.add_argument('--timed-rollout-reject', action='store_true', help='Reject predicted pedestrian collisions across the full MPPI horizon')
     parser.add_argument('--timed-corridor', action='store_true', help='Explicitly enable the default Planner 3 time-layered corridor')
-    parser.add_argument('--timed-corridor-yield', action='store_true', help='Test early waiting with the time-layered corridor')
-    parser.add_argument('--first-step-turn-limit-deg', type=float, help='STOP when selected first-step |turn| exceeds this degree threshold (0 disables)')
+    parser.add_argument('--first-step-turn-limit-deg', type=float, help='MPPI absolute turn limit in degrees for each predicted step (0 disables)')
     parser.add_argument('--stop-recovery-cycles', type=int, help='Consecutive safe planning cycles required to resume walking after STOP')
     parser.add_argument('--timed-corridor-preview', action='store_true', help='Display a preview of the time-layered walking corridor')
     parser.add_argument('--astar-pedestrian-heat-weight', type=float, help='Scale the SANDO pedestrian heat cost')
@@ -238,7 +237,6 @@ def main():
         mpc_random_seed=args.mpc_seed,
         mpc_timed_rollout_reject=args.timed_rollout_reject or None,
         mpc_timed_corridor_enable=args.timed_corridor or None,
-        mpc_timed_corridor_yield_enable=args.timed_corridor_yield or None,
         mpc_first_step_turn_limit_deg=args.first_step_turn_limit_deg,
         mpc_stop_recovery_cycles=args.stop_recovery_cycles,
         timed_corridor_preview=args.timed_corridor_preview or None,

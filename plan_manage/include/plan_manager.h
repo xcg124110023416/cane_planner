@@ -87,7 +87,6 @@ namespace cane_planner
         bool mpc_timed_corridor_enabled_ = false;
         bool mpc_point_corridor_enabled_ = true;
         bool mpc_keep_warm_start_on_replan_ = false;
-        bool mpc_timed_corridor_yield_enabled_ = false;
         struct AstarSwitchDiag {
             bool active = false;
             uint64_t seq = 0;
@@ -105,7 +104,6 @@ namespace cane_planner
         } astar_switch_diag_;
         uint64_t astar_switch_diag_seq_ = 0;
         bool mpc_timed_goal_section_enabled_ = false;
-        double mpc_first_step_turn_limit_deg_ = 45.0;
         int mpc_stop_recovery_cycles_ = 3;
         bool mpc_stop_active_ = false;
         int mpc_stop_recovery_count_ = 0;

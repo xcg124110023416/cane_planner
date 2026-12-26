@@ -64,8 +64,7 @@ public:
         nh.setParam("mpc/nominal_aw",0.); // Historical straight-line transaction fixtures.
         nh.setParam("mpc/timed_collision_enable",true);
         nh.setParam("mpc/timed_rollout_reject",false);
-        // These historical transactions exercise the execution-only turn guard
-        // and isolate pedestrian overlap from the support-foot rejection path.
+        // Preserve the unrestricted sampling used by legacy transaction fixtures.
         nh.setParam("mpc/horizon_turn_limit_enable",false);
         m.mpc_point_corridor_enabled_=false;
         m.initial_route_active_ = true; // existing step fixtures model an already activated route
@@ -187,8 +186,11 @@ public:
     static void clipExecutionCorridor(PlannerManager& m,double xmax) {
         for(auto& region:m.execution_corridor_.segments)region.halfspaces.push_back({Eigen::Vector2d(1,0),xmax});
     }
-    static void stopPolicy(PlannerManager& m,double limit_deg,int recovery_cycles) {
-        m.mpc_first_step_turn_limit_deg_=limit_deg;
+    static void setSampleCount(PlannerManager& m, ros::NodeHandle& nh, int count) {
+        nh.setParam("mpc/num_samples",count);
+        m.mpc_controller_->setParam(nh);
+    }
+    static void stopPolicy(PlannerManager& m,int recovery_cycles) {
         m.mpc_stop_recovery_cycles_=recovery_cycles;
     }
     static bool stopActive(const PlannerManager& m) {return m.mpc_stop_active_;}
@@ -2150,17 +2152,56 @@ TEST_F(SimOdomTest, PoseResetWhileWaitingForNextGoalKeepsStationaryHeartbeat)
     }
 }
 
-TEST_F(SimOdomTest, FirstStepTurnLimitTriggersStopAndRequiresConsecutiveSafeCyclesToResume)
+TEST_F(SimOdomTest, TimeLayerAdmissionStopsAndRestartsRecoveryStreak)
+{
+    ros::Time::setNow(ros::Time(908));
+    SimOdomTestAccess::timedSetup(manager_,nh_);
+    SimOdomTestAccess::straightGoal(manager_);
+    SimOdomTestAccess::stopPolicy(manager_,3);
+    const auto initial = StaticMpcTestAccess::state(SimOdomTestAccess::model(manager_));
+    // Isolate the final check from sampling. Both layers together cover the path,
+    // but the second support phase can be blocked in its own time layer.
+    bool blocked = true;
+    SimOdomTestAccess::afterMppi(manager_,[&] {
+        ConvexCorridor::Segment region;
+        region.halfspaces = {{{1,0},10},{{-1,0},10},{{0,1},10},{{0,-1},10}};
+        ConvexCorridor::TimeLayers layers;
+        layers.layers.resize(2);
+        layers.layers[0].end = .4;
+        layers.layers[0].regions = {region};
+        layers.layers[1].start = .4;
+        layers.layers[1].end = 3.;
+        if (!blocked) layers.layers[1].regions = {region};
+        SimOdomTestAccess::controller(manager_).setTimedCorridor(layers);
+    });
+    for (int i=0;i<7;++i) {
+        blocked = i==0 || i==3;
+        ros::Time::setNow(ros::Time(908.+.1*i));
+        EXPECT_FALSE(SimOdomTestAccess::step(manager_));
+        waitForDecision(i+1,i<6);
+        ASSERT_FALSE(reasons_.empty());
+        EXPECT_EQ(blocked ? "TIME_LAYER_INFEASIBLE" : i<6 ? "STOP_RECOVERY_WAIT" : "OK",reasons_.back());
+        EXPECT_EQ(i<6,SimOdomTestAccess::stopActive(manager_));
+        EXPECT_EQ(i==6,SimOdomTestAccess::executing(manager_));
+        EXPECT_EQ(i%3,SimOdomTestAccess::stopRecoveryCount(manager_));
+        EXPECT_EQ(initial,StaticMpcTestAccess::state(SimOdomTestAccess::model(manager_)));
+    }
+    SimOdomTestAccess::afterMppi(manager_,{});
+    nh_.deleteParam("lfpc/delta_t");
+}
+
+TEST_F(SimOdomTest, InfeasiblePlanRestartsConsecutiveRecoveryCycles)
 {
     ros::Time::setNow(ros::Time(910));SimOdomTestAccess::timedSetup(manager_,nh_);
-    SimOdomTestAccess::stopPolicy(manager_,45.0,3);
-    SimOdomTestAccess::sharpTurnGoal(manager_);
+    SimOdomTestAccess::stopPolicy(manager_,3);
+    SimOdomTestAccess::straightGoal(manager_);
+    SimOdomTestAccess::setSampleCount(manager_,nh_,0);
     const auto held_state=StaticMpcTestAccess::state(SimOdomTestAccess::model(manager_));
 
-    // Cycle 1: excessive first-step turn triggers STOP and forbids execution.
+    // Cycle 1: infeasible plan triggers STOP and forbids execution.
     EXPECT_FALSE(SimOdomTestAccess::step(manager_));
     waitForDecision(1,true);
-    EXPECT_EQ("FIRST_STEP_TURN_EXCEEDED",reasons_.back());
+    EXPECT_EQ("NO_FEASIBLE_TRAJECTORY",reasons_.back());
     EXPECT_FALSE(SimOdomTestAccess::executing(manager_));
     EXPECT_TRUE(SimOdomTestAccess::stopActive(manager_));
     EXPECT_EQ(0,SimOdomTestAccess::stopRecoveryCount(manager_));
@@ -2168,7 +2209,7 @@ TEST_F(SimOdomTest, FirstStepTurnLimitTriggersStopAndRequiresConsecutiveSafeCycl
 
     // Cycle 2: first safe cycle counts 1/3 and stays stopped.
     ros::Time::setNow(ros::Time(910.1));
-    SimOdomTestAccess::straightGoal(manager_);
+    SimOdomTestAccess::setSampleCount(manager_,nh_,256);
     EXPECT_FALSE(SimOdomTestAccess::step(manager_));
     waitForDecision(2,true);
     EXPECT_EQ("STOP_RECOVERY_WAIT",reasons_.back());
@@ -2176,17 +2217,18 @@ TEST_F(SimOdomTest, FirstStepTurnLimitTriggersStopAndRequiresConsecutiveSafeCycl
     EXPECT_EQ(1,SimOdomTestAccess::stopRecoveryCount(manager_));
     EXPECT_EQ(held_state,StaticMpcTestAccess::state(SimOdomTestAccess::model(manager_)));
 
-    // Cycle 3: an intervening turn-limit violation resets the recovery counter to 0.
+    // Cycle 3: another infeasible plan resets the recovery counter to 0.
     ros::Time::setNow(ros::Time(910.2));
-    SimOdomTestAccess::sharpTurnGoal(manager_);
+    SimOdomTestAccess::straightGoal(manager_);
+    SimOdomTestAccess::setSampleCount(manager_,nh_,0);
     EXPECT_FALSE(SimOdomTestAccess::step(manager_));
     waitForDecision(3,true);
-    EXPECT_EQ("FIRST_STEP_TURN_EXCEEDED",reasons_.back());
+    EXPECT_EQ("NO_FEASIBLE_TRAJECTORY",reasons_.back());
     EXPECT_FALSE(SimOdomTestAccess::executing(manager_));
     EXPECT_EQ(0,SimOdomTestAccess::stopRecoveryCount(manager_));
 
     // Cycles 4-6: three consecutive safe cycles resume walking on the 3rd cycle.
-    SimOdomTestAccess::straightGoal(manager_);
+    SimOdomTestAccess::setSampleCount(manager_,nh_,256);
     for (int i=1;i<=2;++i) {
         ros::Time::setNow(ros::Time(910.2+.1*i));
         EXPECT_FALSE(SimOdomTestAccess::step(manager_));
@@ -2210,11 +2252,12 @@ TEST_F(SimOdomTest, ExecutionTicksCannotResumeStoppedPlanner)
 {
     ros::Time::setNow(ros::Time(914));
     SimOdomTestAccess::timedSetup(manager_,nh_);
-    SimOdomTestAccess::stopPolicy(manager_,45.,3);
-    SimOdomTestAccess::sharpTurnGoal(manager_);
+    SimOdomTestAccess::stopPolicy(manager_,3);
+    SimOdomTestAccess::straightGoal(manager_);
+    SimOdomTestAccess::setSampleCount(manager_,nh_,0);
     ASSERT_FALSE(SimOdomTestAccess::step(manager_));
     ASSERT_TRUE(SimOdomTestAccess::stopActive(manager_));
-    SimOdomTestAccess::straightGoal(manager_);
+    SimOdomTestAccess::setSampleCount(manager_,nh_,256);
     for(int i=1;i<=4;++i) {
         ros::Time::setNow(ros::Time(914.+.02*i));
         SimOdomTestAccess::timer(manager_);
@@ -2231,11 +2274,12 @@ TEST_F(SimOdomTest, PredictedOverlapBreaksRecoveryStreakOnFinalConfirmation)
 {
     ros::Time::setNow(ros::Time(915));
     SimOdomTestAccess::timedSetup(manager_,nh_);
-    SimOdomTestAccess::stopPolicy(manager_,45.,2);
-    SimOdomTestAccess::sharpTurnGoal(manager_);
+    SimOdomTestAccess::stopPolicy(manager_,2);
+    SimOdomTestAccess::straightGoal(manager_);
+    SimOdomTestAccess::setSampleCount(manager_,nh_,0);
     ASSERT_FALSE(SimOdomTestAccess::step(manager_));
     waitForDecision(1,true);
-    SimOdomTestAccess::straightGoal(manager_);
+    SimOdomTestAccess::setSampleCount(manager_,nh_,256);
     ros::Time::setNow(ros::Time(915.1));
     ASSERT_FALSE(SimOdomTestAccess::step(manager_));
     waitForDecision(2,true);
@@ -2265,10 +2309,9 @@ TEST_F(SimOdomTest, PredictedOverlapBreaksRecoveryStreakOnFinalConfirmation)
 TEST_F(SimOdomTest, NoFeasibleTrajectoryDistinguishesReasonAndRecoversAfterConfiguredCycles)
 {
     ros::Time::setNow(ros::Time(920));SimOdomTestAccess::timedSetup(manager_,nh_);
-    SimOdomTestAccess::stopPolicy(manager_,45.0,2);
+    SimOdomTestAccess::stopPolicy(manager_,2);
     SimOdomTestAccess::straightGoal(manager_);
-    nh_.setParam("mpc/num_samples",0);
-    SimOdomTestAccess::controller(manager_).setParam(nh_);
+    SimOdomTestAccess::setSampleCount(manager_,nh_,0);
 
     // Cycle 1: infeasible MPPI triggers STOP with NO_FEASIBLE_TRAJECTORY.
     EXPECT_FALSE(SimOdomTestAccess::step(manager_));
@@ -2278,8 +2321,7 @@ TEST_F(SimOdomTest, NoFeasibleTrajectoryDistinguishesReasonAndRecoversAfterConfi
     EXPECT_TRUE(SimOdomTestAccess::stopActive(manager_));
 
     // Restore valid sampling; require 2 consecutive safe cycles.
-    nh_.setParam("mpc/num_samples",256);
-    SimOdomTestAccess::controller(manager_).setParam(nh_);
+    SimOdomTestAccess::setSampleCount(manager_,nh_,256);
     ros::Time::setNow(ros::Time(920.1));
     EXPECT_FALSE(SimOdomTestAccess::step(manager_));
     waitForDecision(2,true);
@@ -2296,26 +2338,27 @@ TEST_F(SimOdomTest, NoFeasibleTrajectoryDistinguishesReasonAndRecoversAfterConfi
     nh_.deleteParam("lfpc/delta_t");
 }
 
-TEST_F(SimOdomTest, TurnLimitDisabledAllowsLargeTurnAndGoalResetClearsStopLatch)
+TEST_F(SimOdomTest, NoExecutionTurnGuardAndGoalResetClearsStopLatch)
 {
     ros::Time::setNow(ros::Time(930));SimOdomTestAccess::timedSetup(manager_,nh_);
-    SimOdomTestAccess::stopPolicy(manager_,0.0,3);
+    SimOdomTestAccess::stopPolicy(manager_,3);
     SimOdomTestAccess::sharpTurnGoal(manager_);
     EXPECT_FALSE(SimOdomTestAccess::step(manager_));
     waitForDecision(1,false);
     EXPECT_EQ("OK",reasons_.back());
     EXPECT_TRUE(SimOdomTestAccess::executing(manager_));
 
-    // Re-latch STOP with limit enabled, then verify goal reset clears STOP state.
+    // Trigger STOP with no samples, then verify goal reset clears STOP state.
     SimOdomTestAccess::goalReset(manager_);
     SimOdomTestAccess::setup(manager_,nh_);
     ros::Time::setNow(ros::Time(931));SimOdomTestAccess::timedSetup(manager_,nh_);
-    SimOdomTestAccess::stopPolicy(manager_,45.0,3);
-    SimOdomTestAccess::sharpTurnGoal(manager_);
+    SimOdomTestAccess::stopPolicy(manager_,3);
+    SimOdomTestAccess::straightGoal(manager_);
+    SimOdomTestAccess::setSampleCount(manager_,nh_,0);
     const size_t prev_stops=stops_.size();
     EXPECT_FALSE(SimOdomTestAccess::step(manager_));
     waitForDecision(prev_stops+1,true);
-    EXPECT_EQ("FIRST_STEP_TURN_EXCEEDED",reasons_.back());
+    EXPECT_EQ("NO_FEASIBLE_TRAJECTORY",reasons_.back());
     EXPECT_TRUE(SimOdomTestAccess::stopActive(manager_));
     SimOdomTestAccess::goalReset(manager_);
     EXPECT_FALSE(SimOdomTestAccess::stopActive(manager_));
@@ -2392,7 +2435,7 @@ TEST_F(SimOdomTest, KeepWarmStartOnReplanAcceptsNewReferenceWithShiftedSequence)
     SimOdomTestAccess::fullGeometrySetup(manager_, nh_);
     SimOdomTestAccess::pointCorridor(manager_, true);
     SimOdomTestAccess::astarSetup(manager_, nh_);
-    SimOdomTestAccess::stopPolicy(manager_, 45., 3);
+    SimOdomTestAccess::stopPolicy(manager_,3);
     SimOdomTestAccess::refreshPeriod(manager_, 5.);
     SimOdomTestAccess::suppressPeriodicSearch(manager_, 10.);
     SimOdomTestAccess::keepWarmStartOnReplan(manager_, true);
@@ -2424,7 +2467,7 @@ TEST_F(SimOdomTest, GlobalReferenceAcceptsFeasibleReversalCandidate)
     SimOdomTestAccess::fullGeometrySetup(manager_, nh_);
     SimOdomTestAccess::pointCorridor(manager_, true);
     SimOdomTestAccess::astarSetup(manager_, nh_);
-    SimOdomTestAccess::stopPolicy(manager_, 45.0, 3);
+    SimOdomTestAccess::stopPolicy(manager_,3);
     SimOdomTestAccess::refreshPeriod(manager_, 5.0);
     SimOdomTestAccess::suppressPeriodicSearch(manager_, 10.0);
 
@@ -2456,7 +2499,7 @@ TEST_F(SimOdomTest, DualCenterSamplingActivatesOnlyOnReplanWithWarmStartAndKeepW
     SimOdomTestAccess::fullGeometrySetup(manager_, nh_);
     SimOdomTestAccess::pointCorridor(manager_, true);
     SimOdomTestAccess::astarSetup(manager_, nh_);
-    SimOdomTestAccess::stopPolicy(manager_, 45.0, 3);
+    SimOdomTestAccess::stopPolicy(manager_,3);
     SimOdomTestAccess::refreshPeriod(manager_, 5.0);
     SimOdomTestAccess::suppressPeriodicSearch(manager_, 10.0);
     SimOdomTestAccess::keepWarmStartOnReplan(manager_, true);
@@ -2517,7 +2560,7 @@ TEST_F(SimOdomTest, MapChangedAfterMppiRetainsUncommittedCandidateForNextCycle)
     SimOdomTestAccess::fullGeometrySetup(manager_, nh_);
     SimOdomTestAccess::pointCorridor(manager_, true);
     SimOdomTestAccess::astarSetup(manager_, nh_);
-    SimOdomTestAccess::stopPolicy(manager_, 45.0, 3);
+    SimOdomTestAccess::stopPolicy(manager_,3);
     SimOdomTestAccess::refreshPeriod(manager_, 5.0);
     SimOdomTestAccess::suppressPeriodicSearch(manager_, 10.0);
 
@@ -2564,7 +2607,7 @@ TEST_F(SimOdomTest, MapChangedRetainedCandidateHandlesConsecutiveUpdatesNewGoalA
     SimOdomTestAccess::fullGeometrySetup(manager_, nh_);
     SimOdomTestAccess::pointCorridor(manager_, true);
     SimOdomTestAccess::astarSetup(manager_, nh_);
-    SimOdomTestAccess::stopPolicy(manager_, 45.0, 3);
+    SimOdomTestAccess::stopPolicy(manager_,3);
     SimOdomTestAccess::refreshPeriod(manager_, 5.0);
     SimOdomTestAccess::suppressPeriodicSearch(manager_, 10.0);
 
@@ -2628,7 +2671,7 @@ TEST_F(SimOdomTest, MapChangedRetainedCandidateHandlesExpiryAndNewerSearchOverwr
     SimOdomTestAccess::fullGeometrySetup(manager_, nh_);
     SimOdomTestAccess::pointCorridor(manager_, true);
     SimOdomTestAccess::astarSetup(manager_, nh_);
-    SimOdomTestAccess::stopPolicy(manager_, 45.0, 3);
+    SimOdomTestAccess::stopPolicy(manager_,3);
     SimOdomTestAccess::refreshPeriod(manager_, 5.0);
     SimOdomTestAccess::suppressPeriodicSearch(manager_, 10.0);
     SimOdomTestAccess::enabled(manager_, true);

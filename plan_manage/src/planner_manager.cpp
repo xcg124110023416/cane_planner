@@ -432,13 +432,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             nh.param("mpc/timed_corridor_enable",mpc_timed_corridor_enabled_,false);
             nh.param("mpc/point_corridor_enable",mpc_point_corridor_enabled_,true);
             nh.param("mpc/keep_warm_start_on_replan",mpc_keep_warm_start_on_replan_,false);
-            nh.param("mpc/timed_corridor_yield_enable",mpc_timed_corridor_yield_enabled_,false);
             nh.param("mpc/timed_goal_section_enable",mpc_timed_goal_section_enabled_,false);
-            nh.param("mpc/first_step_turn_limit_deg",mpc_first_step_turn_limit_deg_,45.0);
-            if(!std::isfinite(mpc_first_step_turn_limit_deg_) || mpc_first_step_turn_limit_deg_<0.) {
-                ROS_WARN("[MPC] Invalid mpc/first_step_turn_limit_deg, using 45.0 deg.");
-                mpc_first_step_turn_limit_deg_=45.0;
-            }
             nh.param("mpc/stop_recovery_cycles",mpc_stop_recovery_cycles_,3);
             if(mpc_stop_recovery_cycles_<1) {
                 ROS_WARN("[MPC] Invalid mpc/stop_recovery_cycles, using 1.");
@@ -4158,19 +4152,13 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         const bool plan_valid = corridor_ok && !timed_execution_blocked && mpc_controller_->lastPlanValid();
         const bool no_feasible_trajectory = corridor_ok && !timed_execution_blocked && !mpc_controller_->lastPlanValid();
         const double first_step_turn_deg = plan_valid ? std::abs(control.z()) * 180.0 / M_PI : 0.0;
-        const double corridor_yield_duration = mpc_timed_corridor_yield_enabled_ && timed_sim_execution_ &&
-            planned_frame.enabled && !pedestrian_observations_.empty() && plan_valid ?
-            mpc_controller_->timedCorridorYieldDuration((execution_epoch-prediction_epoch).toSec()) : 0.;
-        const bool corridor_yield = corridor_yield_duration > 0.;
-        // Only the command admitted for execution is subject to the turn limit.
-        const bool turn_exceeded = plan_valid && mpc_first_step_turn_limit_deg_ > 0. &&
-                                   first_step_turn_deg > mpc_first_step_turn_limit_deg_;
-        const bool plan_safe_to_walk = plan_valid && !turn_exceeded && !corridor_yield && !recovery_overlap;
+        const bool time_layer_blocked = plan_valid && !mpc_controller_->nextStepsFitTimeLayers();
+        const bool plan_safe_to_walk = plan_valid && !time_layer_blocked && !recovery_overlap;
 
         bool stop_recovery_holding = false;
         std::string stop_reason = "OK";
-        if (turn_exceeded || corridor_yield || no_feasible_trajectory) {
-            stop_reason = turn_exceeded ? "FIRST_STEP_TURN_EXCEEDED" : corridor_yield ? "CORRIDOR_YIELD" :
+        if (time_layer_blocked || no_feasible_trajectory) {
+            stop_reason = time_layer_blocked ? "TIME_LAYER_INFEASIBLE" :
                 (mpc_timed_corridor_enabled_ ? "NO_FEASIBLE_TIMED_TRAJECTORY" : "NO_FEASIBLE_TRAJECTORY");
             mpc_stop_active_ = true;
             mpc_stop_recovery_count_ = 0;
@@ -4208,8 +4196,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                     ROS_INFO("[MPC global] Retained uncommitted A* candidate after MAP_CHANGED (%zu pts) for next cycle",
                              retained_pts);
                 }
-            } else if(turn_exceeded || corridor_yield)global_replan_reason_=stop_reason;
-            else if(recovery_overlap)global_replan_reason_=stop_reason;
+            } else if(time_layer_blocked || recovery_overlap)global_replan_reason_=stop_reason;
             else if(timed_execution_blocked)global_replan_reason_="EXECUTION_REJECTED";
             else if(convex_corridor_result.failure_reason==ConvexCorridor::FailureReason::DYNAMIC_DATA_INVALID)
                 global_replan_reason_="EXPIRED";

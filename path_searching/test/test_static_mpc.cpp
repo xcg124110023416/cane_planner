@@ -93,16 +93,6 @@ public:
     static std::vector<double> weights(MpcController& c,const std::vector<double>& costs) {return c.computeWeights(costs);}
     static double rolloutCost(MpcController& c,const LFPC& base,const std::vector<double>& u,const Eigen::Vector3d& goal) {return c.rolloutSequence(base,u,goal,nullptr,0.).cost;}
     static bool inCorridorAt(const MpcController& c,const Eigen::Vector2d& position,double time) {return c.corridorFree(position,time);}
-    static void selectedSteps(MpcController& c, const std::vector<Eigen::Vector3d>& poses, double duration) {
-        c.timed_root_.setZero();
-        c.timed_root_yaw_=0.;
-        c.best_path_=poses;
-        c.best_times_.clear();
-        for(size_t i=0;i<poses.size();++i)c.best_times_.push_back((i+1)*duration);
-        c.best_yaws_.assign(poses.size(),0.);
-        c.first_step_samples_=1;
-        c.last_plan_valid_=true;
-    }
     static double timedCorridorPenalty(const MpcController& c,const Eigen::Vector2d& position,double time,
                                        bool require_spatial_union = true) {
         return c.timedCorridorPenalty(position,time,require_spatial_union ?
@@ -1522,39 +1512,6 @@ TEST(TimedMpcRuntime, FullFootprintCannotCoverAnUncertifiedHole) {
     EXPECT_TRUE(ConvexCorridor::containsFootprintInUnion(regions,boundary,{-.5,0.},shape));
 }
 
-TEST(TimedMpcRuntime, CorridorYieldKeepsTheLastReachableWaitingPose) {
-    MpcController c;
-    StaticMpcTestAccess::footprint(c,true);
-    StaticMpcTestAccess::selectedSteps(c,{{.5,0.,0.},{1.,0.,0.},{1.5,0.,0.}},.28);
-    auto makeLayer=[](double start,double end,double xmax) {
-        ConvexCorridor::TimeLayer l;
-        l.start=start;l.end=end;l.regions={box(-1.,xmax,-1.,1.)};
-        l.feasible=true;l.complete=true;
-        return l;
-    };
-    ConvexCorridor::TimeLayers windows;
-    windows.layers={makeLayer(0.,.56,4.), makeLayer(.56,1.12,1.), makeLayer(1.12,1.68,4.)};
-    c.setTimedCorridor(windows);
-    EXPECT_DOUBLE_EQ(1.12,c.timedCorridorYieldDuration(0.));
-
-    windows.layers[1].regions={box(-1.,1.55,-1.,1.)};
-    c.setTimedCorridor(windows);
-    EXPECT_DOUBLE_EQ(0.,c.timedCorridorYieldDuration(0.)); // The first endpoint can wait.
-
-    ASSERT_TRUE(c.setTimedPedestrians({movingBox({5.,5.},{.5,0.})},0.));
-    windows.layers[1].regions={box(-1.,1.38,-1.,1.)};
-    c.setTimedCorridor(windows);
-    EXPECT_DOUBLE_EQ(1.12,c.timedCorridorYieldDuration(0.)); // The endpoint lost its reserve.
-
-    windows.layers[1].regions={box(-1.,4.,-1.,1.)};
-    c.setTimedCorridor(windows);
-    EXPECT_DOUBLE_EQ(0.,c.timedCorridorYieldDuration(0.)); // There is room to pass.
-
-    windows.layers[1].regions={box(-1.,.6,-1.,1.)};
-    c.setTimedCorridor(windows);
-    EXPECT_DOUBLE_EQ(0.,c.timedCorridorYieldDuration(0.)); // The root cannot wait here either.
-}
-
 TEST(TimedMpcRuntime, ExecutionEpochRecheckCatchesLatencyWithoutChangingModel) {
     auto m=StaticMpcTestAccess::model();MpcController c;StaticMpcTestAccess::configure(c);
     StaticMpcTestAccess::straightSampling(c);c.setCollision(StaticMpcTestAccess::map());c.setConvexCorridor({box()});
@@ -1691,6 +1648,67 @@ TEST(TimedMpcRuntime, GoalPointModePenalizesLateralOffsetWithoutOvershootOrImbal
     const double point_cost = c.getDebugMetrics().executed_total_cost;
     EXPECT_GT(point_cost, section_cost + 0.5);
     EXPECT_LT(point_cost, 3.0);  // Must NOT charge step-8 overshoot (~3.1 m * w_goal/N > 9.0).
+}
+
+TEST(TimeLayerAdmission, ChecksCentroidAtSweepsAndSharedBoundariesOnlyThroughStepTwo) {
+    auto model = StaticMpcTestAccess::model();
+    MpcController c;
+    StaticMpcTestAccess::configure(c);
+    StaticMpcTestAccess::horizon(c, 4);
+    StaticMpcTestAccess::sampling(c, 1, 1, 0.);
+    StaticMpcTestAccess::footprint(c, true);
+    StaticMpcTestAccess::unifiedCorridorPenalty(c, true);
+    const auto wide = box(-5.,5.,-5.,5.);
+    c.setConvexCorridor({wide});
+    c.plan(model, Eigen::Vector3d(5.,0.,0.));
+    ASSERT_TRUE(c.lastPlanValid());
+    EXPECT_TRUE(c.nextStepsFitTimeLayers()); // Spatial-only planning.
+    const double T = model->stepDuration();
+    auto restrictWindow = [&](double start, double end, double xmax) {
+        ConvexCorridor::TimeLayers layers;
+        layers.layers.resize(2);
+        layers.layers[0].end = 4*T;
+        layers.layers[0].regions = {wide};
+        layers.layers[1].start = start;
+        layers.layers[1].end = end;
+        layers.layers[1].regions = {box(-5.,xmax,-5.,5.)};
+        c.setTimedCorridor(layers);
+    };
+    // At t=0 the COM is at zero, the area centroid at +0.21347 m and tip at +0.65 m.
+    restrictWindow(0.,.01,.213);
+    EXPECT_FALSE(c.nextStepsFitTimeLayers());
+    restrictWindow(0.,.01,.214);
+    EXPECT_TRUE(c.nextStepsFitTimeLayers());
+    restrictWindow(T+.06,T+.08,-1.);
+    EXPECT_FALSE(c.nextStepsFitTimeLayers());
+    restrictWindow(2*T,4*T,-1.);
+    EXPECT_FALSE(c.nextStepsFitTimeLayers());
+    restrictWindow(2*T+.01,4*T,-1.);
+    EXPECT_TRUE(c.nextStepsFitTimeLayers());
+}
+
+TEST(TimeLayerAdmission, ShortTerminalPlanUsesOnlyAvailableSamples) {
+    auto model = StaticMpcTestAccess::model();
+    MpcController c;
+    StaticMpcTestAccess::configure(c);
+    StaticMpcTestAccess::horizon(c, 8);
+    StaticMpcTestAccess::sampling(c, 1, 1, 0.);
+    StaticMpcTestAccess::footprint(c, true);
+    const auto wide = box(-5.,5.,-5.,5.);
+    c.setConvexCorridor({wide});
+    ConvexCorridor::TimeLayers layers;
+    layers.layers.resize(1);
+    layers.layers[0].end = model->stepDuration();
+    layers.layers[0].regions = {wide};
+    c.setTimedCorridor(layers);
+    const Eigen::Vector2d goal(.25,0.);
+    c.plan(model,Eigen::Vector3d(.25,0.,0.),&goal,.5);
+    ASSERT_TRUE(c.lastPlanValid());
+    ASSERT_EQ(1,c.timedViolationStats().steps);
+    EXPECT_TRUE(c.nextStepsFitTimeLayers());
+    layers.layers[0].end -= .01;
+    c.setTimedCorridor(layers);
+    EXPECT_FALSE(c.nextStepsFitTimeLayers());
 }
 
 TEST(TimedMpcRuntime, TimedViolationStatsRecordedEvenWhenWeightIsZero) {

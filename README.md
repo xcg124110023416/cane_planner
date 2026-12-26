@@ -48,7 +48,7 @@ flowchart LR
 3. **转向优化。** 默认预测 8 步，每轮采样 256 条连续转向序列、迭代 2 轮，逐步相对转角按最短转向角表示，转向幅度由代价衡量。有热启动时沿用上次解移位后的序列；冷启动时用参考路径生成初始转向提议，投影沿路径向前推进。在提议附近施加高斯扰动，按可行序列的代价做指数加权，更新整条序列，并保留直行候选。所有提议均重新检查，步长与步宽固定。
 4. **轨迹检查与执行。** 落脚点及每个质心采样点均须在经过地图认证的走廊区域并集内，采样过程中不再逐点查询静态地图，不要求未来人杖凸包完整包含在走廊中。选中序列从原始完整 LFPC 状态重新推演。默认正常行走准入时跳过首步人杖与行人凸包相交检查，停步恢复仍检查。轻量仿真将首步排入执行，默认每 20 ms 按实际经过的时间推进 LIPM，并检查剩余步态的走廊包含与最新行人碰撞；地图版本变化时，仅沿当前步剩余质心轨迹重建执行走廊，继续排除静态格子与当前行人并检查当前支撑脚，避免远处参考失效冻结安全的当前步；地图不变时不重复静态查询。在落脚步边界接入新全局参考并优化下一步。
 5. **候选参考提交。** 后台结果先连接到接收时的实际位置，再通过走廊生成、MPPI、观测时效与执行检查，才能替换当前参考。仿真在落脚步边界接入新参考，实际发布间隔受步态与计算耗时影响。搜索失败时仅可继续使用本周期重新验证过的原参考。
-6. **失败与停步恢复处理。** 加权序列也必须重新通过完整约束检查。若加权结果不可行，保留本轮已验证的可行候选继续迭代；所有加权更新都失败时使用本轮最佳可行候选。走廊有效但没有可行序列（`NO_FEASIBLE_TIMED_TRAJECTORY` / `NO_FEASIBLE_TRAJECTORY`）、选中的首步转角绝对值超过 `mpc/first_step_turn_limit_deg`（默认 `45°`，原因 `FIRST_STEP_TURN_EXCEEDED`）或可选走廊主动让行（`CORRIDOR_YIELD`）时发布 STOP 建议并禁止执行该步。进入 STOP 后保持原地，由 10 Hz 状态机持续更新观测、参考路径与时空走廊。连续 `mpc/stop_recovery_cycles`（默认 `3`）轮规划可行、首步转角未超限且时间同步复检未发现重叠后恢复行走。确认期间发布 `STOP_RECOVERY_WAIT`，发现预测重叠时发布 `STOP_RECOVERY_OVERLAP` 并清零计数。走廊、观测或步态状态失效时记录本轮无步可执行，保留原状态等待重试。
+6. **失败与停步恢复处理。** 加权序列也必须重新通过完整约束检查。若加权结果不可行，保留本轮已验证的可行候选继续迭代；所有加权更新都失败时使用本轮最佳可行候选。走廊有效但没有可行序列（`NO_FEASIBLE_TIMED_TRAJECTORY` / `NO_FEASIBLE_TRAJECTORY`）时发布 STOP 建议并禁止执行该步。时空走廊模式下，最终选中序列（含回退序列）的前两步还须通过时间层检查。逐个检查步间转向与行走采样点的人杖凸包面积重心，关闭人杖模型时使用人体质心。共享时间边界须同时满足相邻两层，终点前只剩一步时只检查该步。越界触发 `TIME_LAYER_INFEASIBLE`，不再另选序列。进入 STOP 后保持原地，由 10 Hz 状态机持续更新观测、参考路径与时空走廊。连续 `mpc/stop_recovery_cycles`（默认 `3`）轮规划可行、通过上述准入检查且时间同步复检未发现重叠后恢复行走。确认期间发布 `STOP_RECOVERY_WAIT`，发现预测重叠时发布 `STOP_RECOVERY_OVERLAP` 并清零计数。走廊、观测或步态状态失效时记录本轮无步可执行，保留原状态等待重试。
 
 只要有加权结果通过复验，就在各轮通过复验的加权结果中选择代价最低者。热启动序列和参考路径生成的初始序列仍参与采样，只有所有加权结果均不可行时才可作为已验证候选回退执行。局部目标到达只影响距离代价，仍检查完整预测期；只有安全进入实际最终目标范围才允许提前结束。有限采样 MPPI 提供连续优化过程，**不保证严格局部最优或找到所有可行解**。
 
@@ -286,9 +286,9 @@ roslaunch plan_manage kin_replan.launch planner:=2
 | `mpc/timed_corridor_enable` | 轻量仿真与 pedsim 为 `true`，公共入口缺省为 `false` | 用各层空间并集约束全程，按各步对应层计算越界软代价 |
 | `mpc/timed_corridor_violation_weight` | `6.0` | 各步预测的时间层越界代价权重 |
 | `mpc/keep_warm_start_on_replan` | `false` | 实验参数。启动时加 `mpc_keep_warm_start_on_replan:=true`，周期 A* 更新时保留移位后的转向序列作为 MPPI 采样初值，仍按新目标和走廊优化、复验。 |
-| `mpc/horizon_turn_limit_enable` | `true` | 在整个预测时域限制每步相对转角，共用首步转角阈值 |
+| `mpc/horizon_turn_limit_enable` | `true` | 在整个预测时域限制每步相对转角 |
 | `mpc/point_corridor_enable` | `true` | 以质心生成和重建走廊。设为 `false` 可恢复起点人杖凸包约束 |
-| `mpc/first_step_turn_limit_deg` | `45.0` | 首步转角绝对值超限触发 STOP 的角度阈值（度）；`0` 关闭 |
+| `mpc/first_step_turn_limit_deg` | `45.0` | MPPI 预测时域内每步相对转角的绝对值上限（度），`0` 关闭 |
 | `mpc/stop_recovery_cycles` | `3` | STOP 后恢复行走所需的连续安全规划周期数 |
 | `human_response/enabled` | `false` | 仅轻量 planner 3：启用实际 LFPC 转向响应延迟 |
 | `human_response/reaction_delay` | `0.3` | 提示延迟秒数；生效时刻受步态边界与计算调度影响 |
@@ -352,7 +352,7 @@ MPPI 模式下，索引 1 为全部采样中的可行比例，7 为实际采样�
 
 里程计和点云输入由 launch remap 决定：轻量仿真使用仿真生成器；FAST-LIO 使用 `/Odometry`、`/cloud_registered`；重定位入口使用 `/localization_odom`、`/corrected_current_pcd`。
 
-用 `/mpc/stop_reason` 查看主动让行和无可行轨迹的 STOP 建议。走廊、行人观测或步态状态失效时，从 `Step unavailable` 日志和 `/mpc/convex_corridor_debug` 查看原因。`Float64MultiArray` 的字段含义应按消息的 `layout.dim[].label` 和发布代码读取；采样可行比例不是碰撞概率。
+用 `/mpc/stop_reason` 查看无可行轨迹或近期时间层不满足时的 STOP 建议。走廊、行人观测或步态状态失效时，从 `Step unavailable` 日志和 `/mpc/convex_corridor_debug` 查看原因。`Float64MultiArray` 的字段含义应按消息的 `layout.dim[].label` 和发布代码读取；采样可行比例不是碰撞概率。
 
 轻量仿真录包：
 

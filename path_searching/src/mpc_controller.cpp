@@ -565,70 +565,6 @@ bool MpcController::revalidateTimedPath(double age, AdmissionMode mode)
     return admitted;
 }
 
-double MpcController::timedCorridorYieldDuration(double delay) const
-{
-    if (!last_plan_valid_ || !timed_corridor_active_ || !cfg_.footprint.enabled ||
-        corridor_windows_.size()<2 || first_step_samples_==0 || !std::isfinite(delay) || delay<0.) return 0.;
-    constexpr double epsilon=1e-9;
-    const auto& windows=corridor_windows_;
-    const auto fits=[](const CorridorWindow& window, const Eigen::Vector2d& position,
-                       const HumanCaneFootprint::Polygon& footprint) {
-        return ConvexCorridor::containsFootprintInUnion(window.regions,window.boundary,position,footprint);
-    };
-
-    // Find where the selected trajectory first loses time-layer containment.
-    size_t blocked_sample=0,blocked_window=0;
-    for (;blocked_sample<best_times_.size();++blocked_sample) {
-        const double time=delay+best_times_[blocked_sample];
-        if(time>windows.back().end+epsilon)return 0.;
-        const auto shape=relativeFootprint(best_yaws_[blocked_sample]);
-        const auto position=best_path_[blocked_sample].head<2>();
-        for (blocked_window=0;blocked_window<windows.size();++blocked_window) {
-            const auto& window=windows[blocked_window];
-            if(time>=window.start-epsilon && time<=window.end+epsilon && !fits(window,position,shape))break;
-        }
-        if(blocked_window<windows.size())break;
-    }
-    if(blocked_sample==best_times_.size())return 0.;
-
-    const auto blocked_position=best_path_[blocked_sample].head<2>();
-    const auto blocked_shape=relativeFootprint(best_yaws_[blocked_sample]);
-    // A position missing from every layer can be outside the spatial coverage.
-    // Waiting is for a time-dependent constriction, which has evidence of access in another layer.
-    if(std::none_of(windows.begin(),windows.end(),[&](const CorridorWindow& window) {
-        return fits(window,blocked_position,blocked_shape);
-    })) return 0.;
-    size_t clear_window=blocked_window+1;
-    while(clear_window<windows.size() && !fits(windows[clear_window],blocked_position,blocked_shape))++clear_window;
-
-    const auto can_hold=[&](const Eigen::Vector2d& position,double yaw,double time,double reserve) {
-        const auto shape=relativeFootprint(yaw);
-        for(size_t i=0;i<clear_window;++i) {
-            const auto& window=windows[i];
-            if(window.end+epsilon<time)continue;
-            if(!fits(window,position,shape) || (reserve>0. &&
-               ConvexCorridor::footprintClearance(window.boundary,position,shape,reserve)<reserve-epsilon))return false;
-        }
-        return true;
-    };
-    if(!can_hold(timed_root_,timed_root_yaw_,delay,0.))return 0.;
-
-    // Keep the next step if its certified prefix reaches a later place to wait.
-    const double step_time=best_times_[first_step_samples_-1];
-    // The next admission can only happen after one support phase. Leave room
-    // for the pedestrian boundary to move while walking to a waiting pose.
-    double reserve=0.;
-    for(const auto& obstacle:timed_collision_.obstacles())
-        reserve=std::max(reserve,step_time*obstacle.velocity.norm());
-    double step_end=step_time;
-    for(size_t i=0;i<blocked_sample;++i) {
-        if(std::abs(best_times_[i]-step_end)>epsilon)continue;
-        if(can_hold(best_path_[i].head<2>(),best_yaws_[i],delay+step_end,reserve))return 0.;
-        step_end+=step_time;
-    }
-    return windows[clear_window-1].end-delay;
-}
-
 HumanCaneFootprint::Polygon MpcController::robotFootprintAt(const Eigen::Vector2d& p,double yaw) const {
     if(cfg_.footprint.enabled) {auto shape=relativeFootprint(yaw);for(auto& v:shape)v+=p;return shape;}
     TimedPedestrianCollision checker;if(!checker.bind({},cfg_.timed_robot_radius))return {};
@@ -641,6 +577,34 @@ HumanCaneFootprint::Polygon MpcController::relativeFootprint(double yaw) const {
     for(const auto& v:local)shape.push_back(rotation*v);
     return shape;
 }
+bool MpcController::nextStepsFitTimeLayers() const
+{
+    if (!last_plan_valid_) return false;
+    if (!timed_corridor_active_) return true;
+    if (!admission_samples_ || admission_samples_ > best_path_.size() ||
+        best_times_.size() != best_path_.size() || best_yaws_.size() != best_path_.size()) return false;
+
+    // Signed-area centroid of the configured local hull, including its margin.
+    Eigen::Vector2d centroid = Eigen::Vector2d::Zero();
+    if (cfg_.footprint.enabled) {
+        double twice_area = 0.;
+        for (size_t i = 0; i < footprint_local_.size(); ++i) {
+            const auto& a = footprint_local_[i];
+            const auto& b = footprint_local_[(i+1) % footprint_local_.size()];
+            const double cross = a.x()*b.y() - a.y()*b.x();
+            twice_area += cross;
+            centroid += cross * (a+b);
+        }
+        if (!std::isfinite(twice_area) || std::abs(twice_area) < 1e-12) return false;
+        centroid /= 3. * twice_area;
+    }
+    for (size_t i = 0; i < admission_samples_; ++i) {
+        const Eigen::Vector2d point = best_path_[i].head<2>() + Eigen::Rotation2Dd(best_yaws_[i]) * centroid;
+        if (!corridorFree(point, best_times_[i])) return false;
+    }
+    return true;
+}
+
 bool MpcController::corridorFree(const Eigen::Vector2d& p, double time, double* violation) const
 {
     if (violation) *violation = std::numeric_limits<double>::infinity();
@@ -1206,6 +1170,9 @@ MpcController::Rollout MpcController::rolloutSequence(const LFPC& base,
         unified_penalty += step_unified_penalty;
         if (step_timed_penalty > 1e-9) ++result.timed_violation_steps;
         result.max_step_timed_penalty = std::max(result.max_step_timed_penalty, step_timed_penalty);
+        // The third turn sweep shares a timestamp with the second step end.
+        // Use the exact replay boundary, not a time cutoff.
+        if (n < 2) result.admission_samples = result.path.size();
         if (n == 0) {
             result.first_step_samples = result.path.size();
             result.first_step_timed_penalty = step_timed_penalty;
@@ -1507,6 +1474,7 @@ Eigen::Vector3d MpcController::plan(const LFPC::Ptr& base,const Eigen::Vector3d&
             }
             best_path_=std::move(replay.path);best_times_=std::move(replay.times);best_yaws_=std::move(replay.yaws);
             first_step_samples_=replay.first_step_samples;
+            admission_samples_=replay.admission_samples;
             best_controls_.assign(controls.begin(),controls.begin()+replay.steps);
             best_footsteps_=std::move(footsteps);
             evidence.selected_steps=replay.steps;evidence.selected_terminal=replay.terminal;

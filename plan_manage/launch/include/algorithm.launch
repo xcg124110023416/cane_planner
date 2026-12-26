@@ -28,7 +28,6 @@
     <arg name="mpc_timed_collision_enable" default="true"/>
     <arg name="mpc_timed_rollout_reject" default="false"/>
     <arg name="mpc_timed_corridor_enable" default="false"/>
-    <arg name="mpc_timed_corridor_yield_enable" default="false"/>
     <arg name="mpc_first_step_turn_limit_deg" default="45.0"/>
     <arg name="mpc_horizon_turn_limit_enable" default="true"/>
     <arg name="mpc_point_corridor_enable" default="true"/>
@@ -339,7 +338,6 @@
         <param if="$(eval arg('planner') == 3)" name="mpc/timed_collision_enable" value="$(arg mpc_timed_collision_enable)" type="bool"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/timed_rollout_reject" value="$(arg mpc_timed_rollout_reject)" type="bool"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/timed_corridor_enable" value="$(arg mpc_timed_corridor_enable)" type="bool"/>
-        <param if="$(eval arg('planner') == 3)" name="mpc/timed_corridor_yield_enable" value="$(arg mpc_timed_corridor_yield_enable)" type="bool"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/first_step_turn_limit_deg" value="$(arg mpc_first_step_turn_limit_deg)" type="double"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/horizon_turn_limit_enable" value="$(arg mpc_horizon_turn_limit_enable)" type="bool"/>
         <param if="$(eval arg('planner') == 3)" name="mpc/point_corridor_enable" value="$(arg mpc_point_corridor_enable)" type="bool"/>
