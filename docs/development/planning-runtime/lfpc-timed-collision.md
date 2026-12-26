@@ -21,14 +21,24 @@ pedestrian exclusion in FIRI.
 See [directional-footprint-corridor.md](directional-footprint-corridor.md).
 
 LFPC records actual integration phases alongside COM samples. Copy/reset/prepare
-preserve or clear both arrays together. Keep existing `int(t_sup/delta_t)` behavior
-(floating .35/.07 can produce four samples). Do not assign nominal t_sup to the
-last sample or encode time in Z. Controller edges consider newly generated samples,
+preserve or clear both arrays together. Use the same sampling rule for integration and
+stepDuration(). Snap ratios within floating-point roundoff of an integer to
+that integer and use the configured endpoint. Otherwise keep only full
+intervals. The default .35 s phase contains five .07 s intervals, so the default
+eight launch steps cover 2.8 s. Z still represents height. Controller edges consider newly generated samples,
 subtract the incoming phase, and accumulate actual elapsed time through ancestry.
 Re-roll the selected sequence with identical model times and corridor checks.
 Full-footprint mode adds <=5-degree intermediate turn poses at each
 step root, at that root model time. Keep path/yaw/time arrays together through replay
 and actual execution-age recheck. Legacy point/circle mode retains original samples.
+
+## Support-foot containment
+
+Each rollout checks foot placement against the spatial union of corridor regions.
+Execution also checks support-foot containment when rebuilding the remaining
+step. Neither rollout nor admission separately tests whether a predicted
+pedestrian crosses the stationary foot during the support interval. Spatial
+membership alone does not rule out such a crossing.
 
 ## Transaction and execution
 
@@ -37,19 +47,18 @@ observation lock, after geometry and before MPPI optimization. Freshness, origin
 receipt and generation authorization remain mandatory. The default rollout gate
 checks corridor containment. With `mpc/timed_rollout_reject=true`, rollouts
 also reject collisions at time zero and across the full prediction horizon.
-At admission, recheck the root and each sample belonging to the first support
-phase at the actual execution epoch. Full-horizon mode also rechecks the selected
-suffix. First-step admission includes its turning sweep and endpoint. The next
-step's turn is part of the suffix even when it shares the endpoint timestamp.
-A collision in the checked interval logs `TIMED_EXECUTION_COLLISION` and
-keeps a valid selected step. A pending global reference still needs a valid
+Default walking admission skips the human-cane overlap query. The observation
+token is still required. STOP recovery checks the
+current pose and first support phase including the turn and endpoint. A predicted
+overlap prevents recovery. The optional full-horizon mode retains the selected
+trajectory overlap diagnostic at admission. A pending global reference still needs a valid
 planning corridor, MPPI result and current observation token before adoption.
 The optional full-horizon rollout gate still controls candidate filtering.
 One bounded collision witness retains COM, future offset and source age at check.
 
 Production lightweight mode (planner3 && simulation && !gazebo) queues the first
 step from an immutable boundary LFPC copy. A 20ms timer samples the exact LIPM
-solution at elapsed ROS time, preserving int(t_sup/delta_t) duration and switching
+solution at elapsed ROS time, using the same discrete phase duration and switching
 support only once at completion. One advance is capped at 40ms; delayed callbacks
 and STOP reanchor the clock instead of catching up by jumping multiple steps.
 The timer and FSM serialize through fsmMutex_, then dynObsMutex_; pedestrian
@@ -89,8 +98,10 @@ Fresh valid inputs may resume the checked remainder. The diagnostic preserves
 the cause and phase for analysis.
 
 `/mpc/stop_advice` and `/mpc/stop_reason` carry active advice only. The planner
-issues it for `CORRIDOR_YIELD` or for an optimization with a valid corridor
-and no feasible trajectory. Unavailable steps are logged as `Step unavailable`.
+issues it for `CORRIDOR_YIELD`, excessive first-step turns or an optimization
+with a valid corridor and no feasible trajectory. During STOP the 10 Hz FSM
+requires consecutive feasible plans within the turn limit. An admission overlap
+resets the recovery count and keeps STOP active (`STOP_RECOVERY_OVERLAP`). Unavailable steps are logged as `Step unavailable`.
 A stop reason of `OK` indicates the absence of active advice. The execution
 diagnostics separately report actual advancement and plant holds.
 
@@ -99,10 +110,9 @@ current human-cane hull protected. The optional `mpc/timed_corridor_enable` mode
 uses FIRI regions certified against the swept pedestrian occupancy of each
 window and retains the same execution-age SAT check. Candidate and output rollouts
 require the COM and support feet to stay in the spatial union of all windows.
-Window violations throughout the rollout incur a time-discounted distance cost.
-First-step execution uses the spatial union and the execution-age SAT check. When enabled,
-`mpc/timed_corridor_footprint_check` adds full-horizon hull containment for
-weighted proposals and final replay. The lightweight simulation can enable
+Only cane-tip window violations incur a time-discounted distance cost.
+First-step execution uses the spatial union and the execution-age SAT check.
+The lightweight simulation can enable
 `mpc_timed_corridor_yield_enable:=true` (`--timed-corridor-yield` in pedsim) to
 test yielding from the existing layers before scheduling a support phase.
 The check uses the selected rollout and finds its first footprint outside the
@@ -114,7 +124,7 @@ For a later waiting pose, the required distance from the corridor boundary is
 the maximum observed pedestrian travel over one support phase. A yield publishes
 `CORRIDOR_YIELD`, holds the current phase boundary, and plans again using current
 observations. No resampling or separate corridor construction is needed. The
-first-step and execution-time overlap checks still produce diagnostics.
+execution-time overlap check still produces diagnostics.
 
 This certifies only sampled configured rigid-envelope poses
 under CV; no continuous swept LIPM, acceleration/turning uncertainty or physical
@@ -159,7 +169,7 @@ planning diagnostic keeps21=1 when a step is queued without immediate integratio
 
 Debug indices 0–25 retain positions; 5=timed rejected edge/query count,
 19=spatial-only mode. Append 26=timed active, 27=point checks (search/replay/final),
-28=execution rechecked, 29=execution safe. Distance/CPA metrics remain unavailable;
+28=admission overlap checked, 29=check passed (only meaningful if 28=1). Distance/CPA metrics remain unavailable;
 SAT axis projection gaps must not be reported as Euclidean clearance. Final plan
 validity is false after execution rejection. MPPI optimization evidence describes
 sampling/weighted-update replay; execution safety is independently indicated by

@@ -48,7 +48,7 @@ future times; marker headers stay at the prediction epoch so TF is not queried i
 the future. All are in world. Dedicated DELETEALL and .6-second marker lifetimes
 prevent leftover IDs. STOP/empty/invalid/reset/arrival publishes an empty timed
 path. During lightweight execution this topic is replaced by the currently
-checked remainder of the first support phase, usually at most .28s under the
+checked remainder of the first support phase, usually at most .35s under the
 default discretization. The plant advances that phase with elapsed model time.
 Geometry/timing contract: planning-runtime/lfpc-timed-collision.md.
 
@@ -88,7 +88,7 @@ legacy LFPC branch convention so L corresponds to positive local lateral offset
 and R to negative offset in nominal straight walking. Centers are the exact model
 point supports; .22 x .10 m boxes at model yaw are symbols, not foot collision
 geometry or an independently modeled foot orientation. No lateral display offset
-is added. Default nominal_aw=.1 produces about .415 m straight-walking lateral
+is added. Default nominal_aw=.1 produces about .536 m straight-walking lateral
 separation under launch timing; this is a model setting, not a display offset.
 Each frame begins with DELETEALL, uses world and
 a .6s lifetime, and shares full-plan STOP/reset/arrival clearing. Publication is
@@ -119,17 +119,25 @@ publication; TTL never outlives the bound source. No motion authority. RViz name
 are MPC_ActiveCorridor, MPC_HumanCane and MPC_CorridorPreview.
 
 With `timed_corridor_preview:=true`, MPC_CorridorPreview draws stacked
-`timed_layer_1` through `timed_layer_5` on the same topic. The layers group whole
+`timed_layer_1` through `timed_layer_4` on the same topic. The layers group whole
 MPPI steps and cover its full prediction window. Labels show the
-prediction interval in seconds relative to the snapshot and the number of valid
-spatial segments. Certified cells and time labels use the same color within
-each layer, starting with cyan, mint, periwinkle, lavender, and pink.
+prediction interval in seconds relative to the snapshot and the convex region count
+and completion status. Certified regions and time labels use the same color within
+each layer, starting with cyan, mint, periwinkle, and lavender.
 Orange outlines show the
-pedestrian swept footprints for the interval. Red lines show failed reference
-segments, and yellow lines show segments that exhausted the generation budget.
+pedestrian swept footprints for the interval. Red lines show the uncovered remainder of the reference path.
+Yellow indicates that the generation budget ran out.
 Use the Orbit view or select one layer by namespace to inspect a single slice.
 With `mpc_timed_corridor_enable:=true`, the same display shows the layers built
 for MPPI. Its labels and `MPC_TimedPlan` share the planning epoch.
+
+With a subscriber, `/mpc/timed_corridor_diagnostics` publishes a version 1
+`Float64MultiArray` for the planning result. Fields in order are version, ROS
+time, total region count, corridor and planner times (ms), spatial feasibility,
+initial footprint containment, complete layer count, full coverage flag,
+goal section enabled for this plan, valid section layer count, counts of stalls,
+dynamic blockages and other failures, four per-layer region counts, first turn
+(degrees), collision witness flag, valid plan flag and executed cost.
 
 Planner force diagnostics share `/mpc/convex_corridor`: cyan map repulsion,
 orange robot repulsion, blue peer repulsion, magenta total and green observed velocity. Their

@@ -76,7 +76,11 @@ geometry, poll and schedule global work, build FIRI for the candidate or retaine
 reference, seed copied LFPC, run MPPI and check original-frame authorization,
 execution-epoch revalidation and route commit. Lightweight mode queues the first
 support phase without moving the plant; other adapters retain immediate integration.
-A new candidate resets optimizer warm start, never actual LFPC state. Its target
+All candidate headings enter the same feasibility checks, including reversals.
+The MPPI turn limit still applies to each walking step.
+A new candidate resets optimizer warm start by default. The experimental
+`mpc/keep_warm_start_on_replan` option retains the shifted optimizer proposal.
+The actual LFPC state is unchanged in either mode. The candidate target
 and reference are temporary; only successful final execution authorization replaces
 global_waypoints_/index/lookahead. Publish accepted A* afterward. Search failure
 may use the retained route only after fresh FIRI/MPPI/all execution checks.

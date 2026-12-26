@@ -28,7 +28,7 @@ sampling. Touching or crossing the boundary gives zero clearance. Charge
 `w_corridor_margin * max(0, d_corridor_comfort - min_gap)^2` once per sequence.
 When the footprint is disabled the geometry reduces to the COM point. The
 corridor score is disabled by default. Pedestrian SAT still applies at
-admission and optionally during full-horizon rejection.
+STOP recovery and optionally during full-horizon rejection.
 
 When margin diagnostics are enabled, `/mpc/optimization_evidence` appends
 `[min_sat_gap_m,sat_gap_observation_age_s]` after both iteration cost arrays.
@@ -40,27 +40,43 @@ from executed poses and reference geometry.
 
 With `mpc/timed_corridor_enable=true`, each rollout must keep its COM samples
 and support feet in the spatial union of certified regions across all time
-windows. Samples within the spatial union receive a penalty only where they
-leave their assigned window, including in the first step. For each support
-phase the controller takes the largest
-COM or support-foot penalty. It sums those across the rollout and multiplies
+windows. Only the cane tip contributes to the time-layer penalty. Each step
+uses the maximum discounted violation across turn sweeps and walking samples,
+including tip positions outside the spatial union. Disabling the human-cane
+model removes this penalty.
+The per-step maxima are summed across the rollout and multiplied
 by `mpc/timed_corridor_violation_weight` (default `6.0`). Each penalty is the
-squared distance to the window divided by `1 + t`, with `t` in seconds.
-An empty window incurs the equivalent of a one-metre violation. On shared
-time boundaries the larger distance applies.
+Euclidean distance to the assigned window divided by `1 + t`, with `t` in
+seconds. An empty window incurs the equivalent of a one-metre violation. On
+shared time boundaries the larger distance applies.
 
-The optional `mpc/timed_corridor_footprint_check` adds full-horizon hard
-containment of the human-cane hull in the assigned windows for weighted
-proposals and final replay, including fallback. The option defaults to false.
 The spatial union supplies the corridor for nominal first-step execution.
 Time-layered mode skips the optional corridor-union margin cost.
+
+At execution admission, `PlannerManager` enforces a first-step turn guard without
+altering MPPI optimization or costs: if the selected first-step `|control.z()|`
+exceeds `mpc/first_step_turn_limit_deg` (launch default `45.0`, `0` disables),
+the manager issues STOP (`FIRST_STEP_TURN_EXCEEDED`) and withholds execution,
+distinct from infeasible MPPI (`NO_FEASIBLE_TIMED_TRAJECTORY` /
+`NO_FEASIBLE_TRAJECTORY`) and optional `CORRIDOR_YIELD`. Once in STOP, the
+robot holds pose, keeps refreshing observations/reference/corridor, and resumes
+walking only after `mpc/stop_recovery_cycles` (default `3`) consecutive feasible
+cycles within the turn limit and clear of predicted pedestrian overlap.
+Only the 10 Hz FSM replans during STOP. The 50 Hz execution timer cannot
+advance the streak. The planner publishes `STOP_RECOVERY_WAIT` while confirming.
+An overlap in the admission check (first step by default, full horizon with
+`timed_rollout_reject`) resets the streak and publishes `STOP_RECOVERY_OVERLAP`.
+Infeasible plans, excessive turns and invalid inputs also reset the streak.
 
 The lightweight SANDO launch enables `mpc/timed_goal_section_enable` and sets
 `mpc_lookahead_dist` to 1.2 m for the timed goal section. After building the
 corridor, take a cross-section perpendicular to the reference segment at the
 lookahead station, capped at the end of the timed reference.
-In each layer, intersect it with the certified regions for that spatial
-segment on the A* seed's side. At the interpolated first forward crossing,
+Each layer starts at the reference origin and grows convex regions up to
+the farthest continuously covered station. A blockage ends that layer's
+expansion and preserves its certified prefix. Intersect the cross-section
+with all certified regions in each layer, merge overlapping intervals, and
+keep only the connected interval containing the reference point. At the interpolated first forward crossing,
 let `L` and `R` be the distances from the CoM to the section boundaries.
 Add `mpc/timed_goal_balance_weight * (abs(L - R) / (L + R))^4` to the rollout
 cost. The ratio is capped at one outside the interval, where the goal
@@ -100,7 +116,7 @@ the weighted group means ordinary weighting across all valid samples. A
 manager rejection can still prevent the optimizer's selected rollout from
 being executed.
 
-Launch defaults: N=10, K=256, iterations=2, temperature=.4, sigma_api=.35 rad,
+Launch defaults: N=8, K=256, iterations=2, temperature=.4, sigma_api=.35 rad,
 seed=0. Direct C++ default N remains 6. Supported N=1..32,
 K=1..4096, iterations=1..16; finite positive temperature, finite nonnegative
 sigma, nonnegative seed and validated fixed gait/weights are mandatory.
@@ -108,8 +124,8 @@ Configuration failure returns invalid zero command and clears warm start.
 
 Planner-3 nominal_aw defaults to .1 m in both launch and C++. This is an LFPC
 lateral control bias, not the distance between foot centers. With h=1 m,
-t_sup=.35 s, delta_t=.07 s and the preserved effective .28 s support duration,
-straight walking settles to about .415 m lateral separation with this setting.
+t_sup=.35 s and delta_t=.07 s, each support phase has five samples and
+straight walking settles to about .536 m lateral separation with this setting.
 Planner 4 retains its zero-width launch setting. Existing zero-width geometry
 fixtures explicitly select aw=0; a nonzero-width regression checks actual LFPC
 placements, bounded lateral COM motion and left/right interpretation at rotated
@@ -122,11 +138,6 @@ budget. Recheck cornering when changing gait parameters; straight-placement
 checks alone do not establish it. The prior cornering evidence below used
 smaller lateral settings.
 
-At current aw=.1, 27/28 controller tests pass: the 256x2 cold-start right-angle
-case succeeds again, while the reference-seeded case with only one candidate
-per iteration still does not find a feasible rollout. The nominal placement
-check passes at all three tested headings.
-
 The .35 rad launch/default spread was selected after the mixed_turn_upper
 lightweight route repeatedly stopped with .15 rad cold-start exploration.
 Both that cornering route and mixed_stress reached their final goals with the
@@ -134,19 +145,24 @@ same 256x2 budget at .35 rad. Keep a default-budget cold-start 90-degree corrido
 regression; do not repair sampling failure by shortening the checked horizon or
 relaxing geometry. This evidence is scenario-specific, not completeness.
 
-First proposal is the prior selected sequence shifted one action, with zero
-tail. Without a retained sequence the manager seeds steering from a copied LFPC
-following the current reference, advancing its projection along the polyline;
-standalone unseeded calls use zeros. Seeding preserves a retained warm start and
-never changes the actual LFPC. Revalidate every proposal on the current
-state, corridor and observation. Seed the RNG once at initialization; reset
+Each rollout starts at the current LFPC state. The manager seeds an empty
+control sequence from the reference path. When the reference is retained,
+the previous plan shifts forward one step with a zero appended. A new route
+candidate clears that sequence before seeding by default. With
+`mpc_keep_warm_start_on_replan:=true`, a nonempty shifted sequence remains
+the sampling mean under the updated goal and corridor. An empty sequence
+still uses the candidate reference. A withheld command also clears
+the sequence. If no seed is available, MPPI starts from zero relative turns.
+The manager checks the selected first turn against the 45 degree default
+at execution admission. By default, MPPI applies the same bound to every predicted turn. Set `mpc_horizon_turn_limit_enable:=false` to keep only the execution guard.
+Spatially invalid samples receive zero weight. The time-layer penalty ranks
+valid samples.
+Seed the RNG once at initialization; reset
 does not silently reseed it. Identical seed and identical calls/inputs reproduce
 the samples on the same toolchain; live sensor timing may differ between runs.
 
 Each iteration reserves slot 0 for the proposal and slot 1 for this cycle's
-best verified candidate, or zero steering if none. This straight anchor retains
-a simple alternative when the geometric seed turns poorly; it uses the same
-budget and receives the same checks. Remaining slots are paired
+best verified candidate, or zero steering if none. Both slots use the same rollout checks. Remaining slots are paired
 positive/negative Gaussian perturbations around the proposal. Represent each
 sampled turn by the shortest equivalent angle to keep the yaw sweep within one
 half revolution.
@@ -175,7 +191,7 @@ before MPPI. During rollout, future human-cane envelopes provide the geometry
 for optional corridor scoring and full-horizon SAT when
 `mpc/timed_rollout_reject=true`. By default, only the corridor gate determines
 rollout geometry feasibility. Intermediate step-root turn poses retain their
-yaw and time. Admission checks the root and first step with timed SAT.
+yaw and time. Default walking admission skips timed SAT for the human-cane envelope. STOP recovery checks the root and first step.
 See [lfpc-timed-collision.md](./lfpc-timed-collision.md).
 A sequence must complete the horizon under the active rollout checks, or
 terminate at the actual final goal.
@@ -184,14 +200,11 @@ The weighted mean must pass the same full rollout evaluator: a mean of feasible
 controls can cross the gap in a nonconvex union. When full-horizon rejection is
 enabled, the reevaluation also catches time-dependent collisions. The first
 step must pass the admission check before it can be executed.
-If valid, it becomes the next proposal. Retain the lowest-cost initial feasible
-proposal / feasible weighted iterate as the optimized candidate. Separately
+If valid, it becomes the next proposal. Retain the lowest-cost verified weighted
+iterate as the optimized candidate. Raw seeds participate in sampling and
+remain eligible for fallback only when all weighted updates fail. Separately
 retain the best verified sample or weighted iterate from this planning cycle.
 On weighted failure, use that current-cycle candidate as the next proposal.
-For a newly refreshed global reference the manager resets the old warm start and calls
-seedReference again. The geometric proposal receives the same full rollout checks;
-it never certifies safety or mutates the actual model.
-
 If at least one weighted update is valid, select the optimized candidate;
 otherwise select the current-cycle best verified fallback. This preserves
 weighted optimization as the primary result rather than merely selecting a

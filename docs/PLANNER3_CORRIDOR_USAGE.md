@@ -1,19 +1,21 @@
 # Planner 3 走廊与人杖形状使用说明
 
-选择 Planner 3 后，轻量仿真和 pedsim 默认启用 SANDO 热力图 A* 和五层时空走廊。启动、设置起终点和选择行人场景见 [README](../README.md#sando-热力图-a-仿真)。
+选择 Planner 3 后，轻量仿真和 pedsim 默认启用 SANDO 热力图 A* 和四层时空走廊。启动、设置起终点和选择行人场景见 [README](../README.md#sando-热力图-a-仿真)。
 
 ## RViz 显示
 
 | 显示项 | 含义 |
 | --- | --- |
 | `MPC_ActiveCorridor` | 蓝色区域显示有效时间层在空间中的并集，并可显示当前行人包络和力箭头 |
-| `MPC_CorridorPreview` | 彩色线框分别显示五个时间层，橙色凸包是行人在相应时段内扫过的区域 |
+| `MPC_CorridorPreview` | 彩色线框分别显示四个时间层，橙色凸包是行人在相应时段内扫过的区域 |
 | `MPC_HumanCane` | 黄色轮廓显示实际人杖姿态 |
 | `MPC_TimedCollision` | 显示当前步剩余部分的时间同步检查。红色标记表示碰撞样本被拒绝 |
 | `MPC_TimedPlan` | 显示最终选中局部轨迹上几个预测时刻的人杖与行人凸包 |
 | `Astar_SandoHeatmap` | 显示当前移动窗口里的热度格 |
 
 默认时空模式下，彩色层来自本轮实际用于规划的结果。使用空间走廊对照时，`MPC_CorridorPreview` 用于显示独立的预览。以上开关控制 RViz 绘图。
+
+时空走廊各层沿同一条参考路径独立推进。每个凸区域从一个参考点开始膨胀，默认以质心为起点。设为 `mpc_point_corridor_enable:=false` 时，第 1 层首个区域还需包含当前人杖包络。下一次膨胀从连续覆盖的末端开始，遇阻时保留已覆盖部分。参考段数只限制路径长度，实际生成的凸区域数可因层而异。`convex_corridor/adaptive_sampling` 控制空间走廊的采样方式，时空走廊始终使用自适应推进。
 
 ## 调整走廊范围
 
@@ -22,9 +24,9 @@
 | `timed_corridor_max_segments` | 3 | 从实际位置向前最多取多少段参考路径 |
 | `timed_corridor_max_segment_length` | 1 m | 每个参考段的长度上限 |
 | `convex_corridor_local_radius` | 3 m | 单块凸区域相对种子的扩张范围 |
-| `mpc_timed_corridor_violation_weight` | 6.0 | 质心或落脚点越出对应时间层时的评分权重 |
+| `mpc_timed_corridor_violation_weight` | 6.0 | 杖端（含转向扫掠）越出对应时间层时的线性评分权重 |
 
-默认走廊用 A* 的 11 × 11 m 局部窗口。五层对应 MPPI 的预测时间，每层分别排除行人的预测扫掠区域。轨迹的质心和落脚点须落在所有有效区域的空间并集内。
+默认走廊用 A* 的 11 × 11 m 局部窗口。四层对应 MPPI 的预测时间，每层分别排除行人的预测扫掠区域。轨迹的质心和落脚点须落在所有有效区域的空间并集内。
 
 空间走廊对照用 `mpc_timed_corridor_enable:=false`。其活动范围由 `convex_corridor_planning_length` 控制，默认 8 m。独立预览由 `convex_corridor_preview_length` 控制，默认 20 m。自适应空间走廊可以保留已验证的连续前缀。
 
@@ -40,7 +42,7 @@
 
 例如将前伸距离改为 0.8 m，添加 `human_cane_cane_length:=0.8`。这些默认值来自项目已有仿真配置，实际人和设备需要标定。距离为平面投影，不等于手杖杆件的三维总长度。
 
-人杖按刚性整体建模，方向采用 LFPC 预测的躯干朝向。两个圆由外接多边形覆盖后取凸包。地图原有膨胀仍保留，因此窄通道可能比旧中心点检查更难通过，不能为了通过测试缩小真实身体尺寸。
+人杖按刚性整体建模，方向采用 LFPC 预测的躯干朝向。两个圆由外接多边形覆盖后取凸包。质心走廊保留原有地图膨胀及杖端越界软代价。质心在走廊内不能保证完整人杖包络无接触。
 
 ## 调整行人形状
 

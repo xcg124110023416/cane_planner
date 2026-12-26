@@ -15,20 +15,22 @@ planner 3 通过 MPPI 加权迭代优化连续转向序列，步长与步宽固�
 | 参数 | 实现 | 模型与避障方式 |
 | --- | --- | --- |
 | `planner:=1` | 几何 A* | 二维地图路径搜索，使用地图可通行性查询 |
-| `planner:=2` | Kinodynamic A* | 搜索步长、步宽和转角；用 LFPC/LIPM 展开步态，检查质心静态碰撞并加入行人风险场代价与阈值拒绝 |
+| `planner:=2` | Kinodynamic A* | 用 LFPC/LIPM 展开步态，默认检查静态障碍与当前行人占用，可切换到原动态风险场 |
 | **`planner:=3`** | **A* + FIRI + LFPC MPPI** | **固定步长、步宽，优化连续转向序列；候选须满足质心及落脚点的走廊并集包含，执行首步须通过时间同步行人检查** |
 | `planner:=4` | 运动学采样控制器 `KinematicMppiController` | A* 航点引导，使用单轮车模型采样线速度、角速度，保留动态风险场、可选 CPA 与交互让行逻辑 |
 
 `sim_kin_replan.launch` 和 `kin_replan.launch` 仍默认选择 planner 2，使用当前主线时需显式传入 `planner:=3`。两个 Gazebo 入口默认选择 planner 3。
 
-轻量仿真选择 planner 3 后，和 pedsim 共用同一套规划默认配置。两者都启用 SANDO 热力图 A*、五层时空走廊和 LFPC/MPPI，地图和行人来源由各自入口提供。以下流程以这套仿真配置为例。
+在 `pedsim_navigation.launch planner:=2` 下，启用当前行人占用并关闭动态风险场时，默认采用 `wpg_match_gait:=true`。WPG 固定采用与 planner 3 相同的 LFPC 纵向和横向偏移参数（0.40 m、0.10 m），保留七个离散转角。每完成一个 0.35 s 支撑步便重新搜索，抵达终点时可在步内停止。求解和等待会影响实际通行时间。设置 `wpg_match_gait:=false` 可恢复原来的三档纵向偏移和距离触发重规划。直接启动 `sim_kin_replan.launch` 时默认关闭该对照模式。
+
+轻量仿真选择 planner 3 后，和 pedsim 共用同一套规划默认配置。两者都启用 SANDO 热力图 A*、四层时空走廊和 LFPC/MPPI，地图和行人来源由各自入口提供。以下流程以这套仿真配置为例。
 
 ## Planner 3 的工作方式
 
 ```mermaid
 flowchart LR
     MAP["局部地图与当前位置"] --> ASTAR["后台周期热力图 A* 至最终目标"]
-    ASTAR --> FIRI["FIRI 五层时空走廊"]
+    ASTAR --> FIRI["FIRI 四层时空走廊"]
     MAP --> FIRI
     PED["当前帧行人观测"] --> HULL["行人凸多边形"]
     HULL --> CV["匀速预测凸包 P(t)"]
@@ -41,14 +43,14 @@ flowchart LR
     COMMIT --> PLANT["轻量仿真每 20 ms 复检并推进 LFPC"]
 ```
 
-1. **周期全局参考。** 初次 A* 初始化参考，进入执行阶段后默认每 0.2 s 调度后台搜索，从实际位置搜到最终目标。参考路径在 11 × 11 m 移动窗口内绕开已知障碍和当前行人身体框，同时用热力图给预测行人区域和墙边加代价。窗口外的未知区域暂按空闲处理。行人预测范围跟随 MPPI 的实际预测时长，默认约 2.8 s。后台最多同时运行一个搜索任务。
-2. **时空走廊。** FIRI 从实时参考路径前端取最多 3 段，每段最多 1 m。对每个时间层，分别排除静态障碍和行人在这段时间扫过的区域。走廊使用与 A* 一致的移动窗口，保护当前姿态的人杖凸包。MPPI 对候选轨迹使用有效走廊的空间并集做硬检查，并按轨迹出对应时间层的距离打分。
-3. **转向优化。** 默认预测 10 步，每轮采样 256 条连续转向序列、迭代 2 轮，逐步相对转角按最短转向角表示，转向幅度由代价衡量。有热启动时沿用上次解移位后的序列；冷启动时用参考路径生成初始转向提议，投影沿路径向前推进。在提议附近施加高斯扰动，按可行序列的代价做指数加权，更新整条序列，并保留直行候选。所有提议均重新检查，步长与步宽固定。
-4. **轨迹检查与执行。** 落脚点及每个质心采样点均须在经过地图认证的走廊区域并集内，采样过程中不再逐点查询静态地图，不要求未来人杖凸包完整包含在走廊中。选中序列从原始完整 LFPC 状态重新推演。启用行人时，执行前按最新时间原点记录当前姿态和首步的机器人包络与匀速预测行人凸包的相交。轻量仿真将首步排入执行，默认每 20 ms 按实际经过的时间推进 LIPM，并检查剩余步态的走廊包含与最新行人碰撞；地图版本变化时，仅沿当前步剩余质心轨迹重建执行走廊，继续排除静态格子与当前行人并保护实际当前人杖凸包，避免远处参考失效冻结安全的当前步；地图不变时不重复静态查询。在落脚步边界接入新全局参考并优化下一步。
+1. **周期全局参考。** 初次 A* 初始化参考，进入执行阶段后默认每 0.2 s 调度后台搜索，从实际位置搜到最终目标。参考路径在 11 × 11 m 移动窗口内绕开已知障碍和当前行人身体框，同时用热力图给预测行人区域和墙边加代价。窗口外的未知区域暂按空闲处理。行人预测范围跟随 MPPI 的实际预测时长，默认 8 步共 2.8 s。后台最多同时运行一个搜索任务。
+2. **时空走廊。** FIRI 从实时参考路径前端取最多 3 段，每段最多 1 m。每个时间层从参考路径起点独立膨胀凸区域，避开静态障碍和该时段行人扫过的区域。每次沿路径推进到当前凸区域连续覆盖的最远位置，遇阻时保留已覆盖的前缀。走廊使用与 A* 一致的移动窗口，默认以质心作为走廊起点。MPPI 对候选轨迹使用有效走廊的空间并集做硬检查，并按杖端越出对应时间层的距离打分。
+3. **转向优化。** 默认预测 8 步，每轮采样 256 条连续转向序列、迭代 2 轮，逐步相对转角按最短转向角表示，转向幅度由代价衡量。有热启动时沿用上次解移位后的序列；冷启动时用参考路径生成初始转向提议，投影沿路径向前推进。在提议附近施加高斯扰动，按可行序列的代价做指数加权，更新整条序列，并保留直行候选。所有提议均重新检查，步长与步宽固定。
+4. **轨迹检查与执行。** 落脚点及每个质心采样点均须在经过地图认证的走廊区域并集内，采样过程中不再逐点查询静态地图，不要求未来人杖凸包完整包含在走廊中。选中序列从原始完整 LFPC 状态重新推演。默认正常行走准入时跳过首步人杖与行人凸包相交检查，停步恢复仍检查。轻量仿真将首步排入执行，默认每 20 ms 按实际经过的时间推进 LIPM，并检查剩余步态的走廊包含与最新行人碰撞；地图版本变化时，仅沿当前步剩余质心轨迹重建执行走廊，继续排除静态格子与当前行人并检查当前支撑脚，避免远处参考失效冻结安全的当前步；地图不变时不重复静态查询。在落脚步边界接入新全局参考并优化下一步。
 5. **候选参考提交。** 后台结果先连接到接收时的实际位置，再通过走廊生成、MPPI、观测时效与执行检查，才能替换当前参考。仿真在落脚步边界接入新参考，实际发布间隔受步态与计算耗时影响。搜索失败时仅可继续使用本周期重新验证过的原参考。
-6. **失败处理。** 加权序列也必须重新通过完整约束检查。若加权结果不可行，保留本轮已验证的可行候选继续迭代；所有加权更新都失败时使用本轮最佳可行候选。走廊有效但没有可行序列时发布 STOP 建议。可选的走廊主动让行也可发 STOP。走廊、观测或步态状态失效时记录本轮无步可执行，保留原状态等待重试。
+6. **失败与停步恢复处理。** 加权序列也必须重新通过完整约束检查。若加权结果不可行，保留本轮已验证的可行候选继续迭代；所有加权更新都失败时使用本轮最佳可行候选。走廊有效但没有可行序列（`NO_FEASIBLE_TIMED_TRAJECTORY` / `NO_FEASIBLE_TRAJECTORY`）、选中的首步转角绝对值超过 `mpc/first_step_turn_limit_deg`（默认 `45°`，原因 `FIRST_STEP_TURN_EXCEEDED`）或可选走廊主动让行（`CORRIDOR_YIELD`）时发布 STOP 建议并禁止执行该步。进入 STOP 后保持原地，由 10 Hz 状态机持续更新观测、参考路径与时空走廊。连续 `mpc/stop_recovery_cycles`（默认 `3`）轮规划可行、首步转角未超限且时间同步复检未发现重叠后恢复行走。确认期间发布 `STOP_RECOVERY_WAIT`，发现预测重叠时发布 `STOP_RECOVERY_OVERLAP` 并清零计数。走廊、观测或步态状态失效时记录本轮无步可执行，保留原状态等待重试。
 
-加权更新可行时，从初始可行提议和各轮可行加权结果中选择代价最低者，避免相对已验证的热启动解退化。局部目标到达只影响距离代价，仍检查完整预测期；只有安全进入实际最终目标范围才允许提前结束。有限采样 MPPI 提供连续优化过程，**不保证严格局部最优或找到所有可行解**。
+只要有加权结果通过复验，就在各轮通过复验的加权结果中选择代价最低者。热启动序列和参考路径生成的初始序列仍参与采样，只有所有加权结果均不可行时才可作为已验证候选回退执行。局部目标到达只影响距离代价，仍检查完整预测期；只有安全进入实际最终目标范围才允许提前结束。有限采样 MPPI 提供连续优化过程，**不保证严格局部最优或找到所有可行解**。
 
 ### 可选的安全裕度打分
 
@@ -83,11 +85,11 @@ Pᵢ = P₀ + v × [(执行时间原点 − 观测时间戳) + τᵢ]
 重叠判定：机器人包络(qᵢ) 与 Pᵢ 相交或接触
 ```
 
-`τᵢ` 来自 LFPC 实际积分时刻并跨步累积，Z 坐标仍是高度。保留原有采样截断规则，因此不能用“第几步 × 0.35 s”替代真实采样时间。机器人包络默认覆盖人体圆盘和前方手杖圆盘，并随预测朝向旋转；行人凸包由带独立余量的身体矩形与方向性社会三角形组合。使用按朝向缓存的分离轴（SAT）判断相交，不在搜索内部重复求 FIRI 或社会力。
+`τᵢ` 来自 LFPC 实际积分时刻并跨步累积，Z 坐标仍是高度。默认每步按 0.07 s 采样 5 次，最后一个采样时刻为 0.35 s。采样次数计算会校正整数附近的浮点误差，确实不足一个采样间隔的余量仍舍去。机器人包络默认覆盖人体圆盘和前方手杖圆盘，并随预测朝向旋转；行人凸包由带独立余量的身体矩形与方向性社会三角形组合。使用按朝向缓存的分离轴（SAT）判断相交，不在搜索内部重复求 FIRI 或社会力。
 
-默认采样、加权结果与选中序列重演用走廊筛选几何可行性。执行前复查只检查当前姿态和选中序列的第一步，并补偿规划耗时。首步或正在走的剩余步态发生预测凸包相交时，只记录 `TIMED_EXECUTION_COLLISION`。原有 0.5 s 行人观测和接收时效仍用于确认本轮输入有效。
+默认采样、加权结果与选中序列重演用走廊筛选几何可行性。默认正常行走准入跳过首步人杖凸包复查。正在走的剩余步态发生预测凸包相交时，只记录 `TIMED_EXECUTION_COLLISION`。原有 0.5 s 行人观测和接收时效仍用于确认本轮输入有效。
 
-默认启用首步时间同步检查。轻量仿真可追加 `mpc_timed_rollout_reject:=true` 启用全预测期采样硬拒绝，pedsim 启动器对应 `--timed-rollout-reject`。完整人杖尺寸通过 `human_cane_*` 启动参数调整，`mpc_timed_robot_radius` 仅在关闭完整人杖模型的对照模式中生效。RViz **MPC_TimedCollision** 中同色机器人轮廓与行人凸包对应同一未来时刻，颜色由青到紫，文字标注 `+τ s`；STOP 时红色 `Rejected` 表示一个被拒绝的碰撞样本。最多显示十组预测，完整采样通过 `/mpc/timed_best_path` 输出，各 `PoseStamped.header.stamp` 为时间原点加 `τᵢ`。
+支撑脚须在走廊空间并集内。规划和准入不单独检查支撑期内预测行人是否经过落脚点。轻量仿真可追加 `mpc_timed_rollout_reject:=true` 启用全预测期采样硬拒绝，pedsim 启动器对应 `--timed-rollout-reject`。完整人杖尺寸通过 `human_cane_*` 启动参数调整，`mpc_timed_robot_radius` 仅在关闭完整人杖模型的对照模式中生效。RViz **MPC_TimedCollision** 中同色机器人轮廓与行人凸包对应同一未来时刻，颜色由青到紫，文字标注 `+τ s`；STOP 时红色 `Rejected` 表示一个被拒绝的碰撞样本。最多显示十组预测，完整采样通过 `/mpc/timed_best_path` 输出，各 `PoseStamped.header.stamp` 为时间原点加 `τᵢ`。
 
 当前 A* 刷新和执行衔接见[周期全局参考刷新](docs/development/planning-runtime/periodic-global-reference.md)。
 
@@ -99,9 +101,9 @@ Pᵢ = P₀ + v × [(执行时间原点 − 观测时间戳) + τᵢ]
 
 具体显示颜色、范围与尺寸调整见 [走廊使用说明](docs/PLANNER3_CORRIDOR_USAGE.md)。会影响停车和绕行的实现选择见 [Planner 3 行为说明](docs/PLANNER3_BEHAVIOR_NOTES.md)。
 
-`timed_corridor_preview:=true` 将 RViz 的 **MPC_CorridorPreview** 切换到时空走廊预览。它从完整 A\* 路线的当前位置向前选取最多 3 段，每段最多 1 m。完整的 MPPI 预测时长划为最多 5 层，边界对齐实际步时。默认每层两步，约 0.56 s。五层走廊从早到晚用青蓝、薄荷绿、蓝紫、浅紫和粉色区分，时间标签与所在层同色。橙色是行人在这一层扫过的范围，红色是生成失败的参考段，黄色是本轮预算内来不及生成的参考段。文字显示每层的时间段和生成成功的段数。用 RViz 的 Orbit 视角可看开上下各层。轻量仿真可调 `timed_corridor_max_segments` 和 `timed_corridor_max_segment_length`，pedsim 启动器可用 `--timed-corridor-preview`。该预览单独用于观察。[SANDO 分段依据](https://github.com/mit-acl/sando/blob/1a738df919f9abe60cee3c1afbecd72579da8f6f/src/sando/sando.cpp#L778-L795)
+`timed_corridor_preview:=true` 将 RViz 的 **MPC_CorridorPreview** 切换到时空走廊预览。它从完整 A\* 路线的当前位置向前选取最多 3 段，每段最多 1 m。完整的 MPPI 预测时长划为最多 4 层，边界对齐实际步时。默认每层两步，为 0.70 s。四层走廊从早到晚用青蓝、薄荷绿、蓝紫和浅紫区分，时间标签与所在层同色。橙色是行人在这一层扫过的范围，红色表示未覆盖的剩余路径，因预算耗尽而未覆盖时显示黄色。文字显示每层的时间段、凸区域数和结束原因。用 RViz 的 Orbit 视角可看开上下各层。轻量仿真可调 `timed_corridor_max_segments` 和 `timed_corridor_max_segment_length`，pedsim 启动器可用 `--timed-corridor-preview`。时空规划模式直接显示本轮规划使用的走廊，空间对照模式单独生成预览。[SANDO 分段依据](https://github.com/mit-acl/sando/blob/1a738df919f9abe60cee3c1afbecd72579da8f6f/src/sando/sando.cpp#L778-L795)
 
-默认时空模式下，MPPI 和首步执行用各时间层有效区域的空间并集检查质心与落脚点。轨迹若只出了对应层，按到该层的最近距离平方加代价，越晚的越界权重越低。可用 `mpc_timed_corridor_violation_weight` 调整软代价权重，默认 `6.0`。`mpc_timed_corridor_footprint_check:=true` 可额外开启加权结果和输出轨迹的全程人杖凸包硬检查，默认关闭。执行前仍基于最新观测检查当前姿态和首步的人杖与行人凸包。RViz 展示本轮实际使用的时间层。
+默认时空模式下，MPPI 和首步执行用各时间层有效区域的空间并集检查质心与落脚点。软代价按单步内杖端（含步态边界转向扫掠）越出对应时间层的最大线性距离除以 `1 + t` 计入，越晚的越界权重越低；质心和落脚点仍受空间并集硬约束，不计入时间层软代价。可用 `mpc_timed_corridor_violation_weight` 调整软代价权重，默认 `6.0`。关闭人杖模型后不再产生杖端时间层惩罚。RViz 展示本轮实际使用的时间层。
 
 ### SANDO 热力图 A* 仿真
 
@@ -110,11 +112,11 @@ roslaunch plan_manage sim_kin_replan.launch planner:=3 use_pedestrians:=true \
   pedestrian_scenario:=dwcg_crossing
 ```
 
-首次和周期 A* 都用热力图给参考路径打分。墙壁和行人当前身体框不可穿越，行人未来位置和墙边的热度提高经过代价。行人预测仍取 MPPI 的时长，A* 路线作为现有五层走廊的参考。默认仿真从场景 PCD 模拟局部点云，A* 和走廊共用膨胀体素投影出的二维占用格。局部三维 ESDF 更新与静态距离场默认关闭。用 `planner3_disable_esdf:=false` 可在同一局部膨胀地图上保留 ESDF 更新做对照。[热力图实现说明](docs/PLANNER3_SANDO_MIGRATION_REVIEW.md#热力图-a-前端)
+首次和周期 A* 都用热力图给参考路径打分。墙壁和行人当前身体框不可穿越，行人未来位置和墙边的热度提高经过代价。行人预测仍取 MPPI 的时长，A* 路线作为现有四层走廊的参考。默认仿真从场景 PCD 模拟局部点云，A* 和走廊共用膨胀体素投影出的二维占用格。局部三维 ESDF 更新与静态距离场默认关闭。用 `planner3_disable_esdf:=false` 可在同一局部膨胀地图上保留 ESDF 更新做对照。[热力图实现说明](docs/PLANNER3_SANDO_MIGRATION_REVIEW.md#热力图-a-前端)
 
 轻量仿真和 pedsim 默认将行人热度乘以 `4.0`。对照原倍率时，轻量仿真追加 `astar_sando_pedestrian_heat_weight:=1.0`，pedsim 追加 `--astar-pedestrian-heat-weight 1.0`。该参数只缩放行人热度，墙体热度和当前身体框的硬占用独立计算。
 
-使用二维静态占用地图时，RViz 默认显示静态障碍、全局路径、选中局部轨迹、当前人杖轮廓和行人。**MPC_CorridorPreview** 显示五层彩色走廊和橙色行人扫掠区域，**MPC_TimedPlan** 显示沿选中轨迹预测的人杖凸包及同一时刻的行人凸包，**MPC_SelectedFootsteps** 显示这条轨迹的左右落脚点。
+使用二维静态占用地图时，RViz 默认显示静态障碍、全局路径、选中局部轨迹、当前人杖轮廓和行人。**MPC_CorridorPreview** 显示四层彩色走廊和橙色行人扫掠区域，**MPC_TimedPlan** 显示沿选中轨迹预测的人杖凸包及同一时刻的行人凸包，**MPC_SelectedFootsteps** 显示这条轨迹的左右落脚点。
 
 轻量 SANDO 和 pedsim 默认以人杖为中心，在 X、Y 方向各取前后 5.5 米，形成 11 × 11 米的局部窗口。窗口内的点云先按高度过滤，再写入体素并膨胀。**local_inflated_obstacles** 显示同一批膨胀体素，A*、时空走廊和执行复检使用其二维投影。A* 保持原终点，窗口外暂按空闲处理，走廊只生成到窗口边界。**Astar_SandoHeatmap** 显示窗口内的热度。场景全景可用于 RViz 选点，仿真窗口暂不模拟遮挡。
 
@@ -157,7 +159,7 @@ roslaunch plan_manage sim_kin_replan.launch \
   pedestrian_scenario:=dwcg_crossing
 ```
 
-在这条命令末尾追加 `timed_corridor_preview:=true` 可查看时空走廊。追加 `mpc_timed_corridor_enable:=true` 则将五层走廊用于局部轨迹检查，并自动显示参与规划的各层。
+在这条命令末尾追加 `timed_corridor_preview:=true` 可查看时空走廊。追加 `mpc_timed_corridor_enable:=true` 则将四层走廊用于局部轨迹检查，并自动显示参与规划的各层。
 
 [pedestrian_scenarios.yaml](plan_manage/config/pedestrian_scenarios.yaml) 提供 `dwcg_crossing`、`dwcg_approach`、`dwcg_stationary` 等单行人场景。上述三个场景在收到导航目标后触发；行人按配置运动或保持静止，到达配置时长后退出本次观测。
 
@@ -207,7 +209,7 @@ bash "$(rospack find plan_manage)/scripts/start_pedsim_navigation.sh" \
   start --world blank --scenario crossing
 ```
 
-默认 `--world blank` 使用 pedsim 官方 `blank_world.xml` 的 30×30 m 场地，整体平移为 `[-15,15]²`，同一墙体生成行人场景和规划 PCD。`--world office` 使用与轻量仿真相同的办公室 PCD。pedsim 从 `sim_kin_replan.launch` 继承 planner 3 默认参数，两个入口均使用热力图 A*、11 × 11 m 移动窗口和五层时空走廊。旧命令中的 `--timed-corridor` 仍可使用。
+默认 `--world blank` 使用 pedsim 官方 `blank_world.xml` 的 30×30 m 场地，整体平移为 `[-15,15]²`，同一墙体生成行人场景和规划 PCD。`--world office` 使用与轻量仿真相同的办公室 PCD。pedsim 从 `sim_kin_replan.launch` 继承 planner 3 默认参数，两个入口均使用热力图 A*、11 × 11 m 移动窗口和四层时空走廊。旧命令中的 `--timed-corridor` 仍可使用。
 
 两种地图均支持 `headon`、`overtake`、`crossing`；空场地另有 `crowd_2`、`crowd_5` 多人场景。脚本生成场景并启动 planner 3、pedsim 和桥接，使用独立 ROS master，默认端口 `11551`。空场地的默认配置见 [blank_scenarios.yaml](plan_manage/config/pedsim/blank_scenarios.yaml)，办公室配置见 [scenarios.yaml](plan_manage/config/pedsim/scenarios.yaml)。新场地建议在 RViz 将机器人放在 `(-5,0)`，朝向 `+X`，终点设置为 `(5,0)`（超越场景为 `(6,0)`）；启动器只打印建议，不自动设置起终点。无人测试可加 `--no-rviz`。
 
@@ -273,7 +275,7 @@ roslaunch plan_manage kin_replan.launch planner:=2
 
 | 参数 | 当前值 | 含义 |
 | --- | --- | --- |
-| `mpc/horizon_steps` | `10` | 预测步数 |
+| `mpc/horizon_steps` | `8` | 预测步数 |
 | `mpc/num_samples` | `256` | 每轮序列数，可由启动参数 `mpc_num_samples` 覆盖 |
 | `mpc/mpc_iters` | `2` | 加权优化迭代轮数 |
 | `mpc/temperature` | `0.4` | 指数权重温度；越小越偏向低代价样本 |
@@ -283,7 +285,11 @@ roslaunch plan_manage kin_replan.launch planner:=2
 | `mpc/timed_rollout_reject` | `false` | 开启时以全预测期 SAT 筛选轨迹；默认仅在首步执行前复检 |
 | `mpc/timed_corridor_enable` | 轻量仿真与 pedsim 为 `true`，公共入口缺省为 `false` | 用各层空间并集约束全程，按各步对应层计算越界软代价 |
 | `mpc/timed_corridor_violation_weight` | `6.0` | 各步预测的时间层越界代价权重 |
-| `mpc/timed_corridor_footprint_check` | `false` | 加权后对完整人杖凸包检查全程时间层 |
+| `mpc/keep_warm_start_on_replan` | `false` | 实验参数。启动时加 `mpc_keep_warm_start_on_replan:=true`，周期 A* 更新时保留移位后的转向序列作为 MPPI 采样初值，仍按新目标和走廊优化、复验。 |
+| `mpc/horizon_turn_limit_enable` | `true` | 在整个预测时域限制每步相对转角，共用首步转角阈值 |
+| `mpc/point_corridor_enable` | `true` | 以质心生成和重建走廊。设为 `false` 可恢复起点人杖凸包约束 |
+| `mpc/first_step_turn_limit_deg` | `45.0` | 首步转角绝对值超限触发 STOP 的角度阈值（度）；`0` 关闭 |
+| `mpc/stop_recovery_cycles` | `3` | STOP 后恢复行走所需的连续安全规划周期数 |
 | `human_response/enabled` | `false` | 仅轻量 planner 3：启用实际 LFPC 转向响应延迟 |
 | `human_response/reaction_delay` | `0.3` | 提示延迟秒数；生效时刻受步态边界与计算调度影响 |
 | `mpc/timed_robot_radius` | `0.25 m` | 关闭完整人杖时的质心包络半径 |

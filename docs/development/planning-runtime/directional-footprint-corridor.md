@@ -2,7 +2,7 @@
 
 Planner 3 shares the rigid human-cane envelope across current-pose
 certification, pedestrian checks and RViz. This page covers the spatial FIRI
-building block. The default simulation wraps it in five time layers.
+building block. The default simulation wraps it in four time layers.
 [Operator configuration](../../PLANNER3_CORRIDOR_USAGE.md)
 
 PedestrianPolygon returns physical body, raw social triangle and used collision
@@ -19,6 +19,9 @@ including between vertices. Production parameters enable it; standalone legacy
 fixtures and old snapshots retain explicit point/circular mode. Use LFPC torso yaw,
 never spatial Z or lateral sway velocity direction. No articulated cane is inferred.
 
+Planner 3 defaults to a COM root for planning and remaining-step rebuilds.
+The rebuild also protects the current support foot. This setting leaves the
+controller footprint and cane-tip costs intact. With `mpc_point_corridor_enable:=false`,
 FIRI protects the actual current human-cane hull in its first region, using
 root_yaw rather than the heading of a future reference edge. For a spatial corridor the hull must fit one region. The time-layered root
 check also accepts containment in the spatial union. Occupied cells still have a common separating plane and independent
@@ -56,10 +59,7 @@ shorten the optimization horizon or admit unchecked remaining states.
 MPPI checks COM samples and support-foot containment in the certified corridor
 union, without per-point static-map queries. Different regions may contain the
 COM and foot. A foot outside the union is rejected even if the map is free there.
-Map generation preserves the selected backend classification and margins. The
-optional time-layered footprint check validates the selected prediction against
-the time-layered geometry. The default checks the full envelope against people
-at current and first-step poses.
+Map generation preserves the selected backend classification and margins. STOP recovery checks the full envelope against people at current and first-step poses.
 
 Prediction remains meaningful for pedestrians: SAT binds the complete configured
 local envelope and caches axes/supports per torso yaw. Keep matching path/yaw/time
