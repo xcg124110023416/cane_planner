@@ -1,6 +1,7 @@
 #include <plan_manager.h>
 #include <mppi_replay_capture.h>
 #include <geometry_msgs/Twist.h>
+#include <geometry_msgs/PoseArray.h>
 #include <std_msgs/Bool.h>
 #include <std_msgs/Float64.h>
 #include <std_msgs/Float64MultiArray.h>
@@ -300,6 +301,13 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         have_odom_ = false;
         have_target_ = false;
         Param_init(nh);
+        measured_guidance_ = planner_ == 3 && !simulation_ && !gazebo_sim_;
+        if (measured_guidance_) {
+            if (!std::isfinite(lfpc_t_sup_) || lfpc_t_sup_ <= 0.)
+                throw std::invalid_argument("Guidance requires a positive nominal support duration");
+            measured_pose_pub_ = nh.advertise<geometry_msgs::PoseStamped>("/cane/measured_pose", 1);
+            heading_cue_pub_ = nh.advertise<geometry_msgs::PoseArray>("/cane/heading_cue", 1);
+        }
         bool disable_esdf;
         nh.param("planner_node/disable_esdf", disable_esdf, false);
         nh.param("astar/sando_heatmap", astar_sando_heatmap_, false);
@@ -476,9 +484,9 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             nh.subscribe("/waypoint_generator/waypoints", 1, &PlannerManager::waypointCallback, this);
         odom_sub_ =
             nh.subscribe("/odom_world", 1, &PlannerManager::odometryCallback, this);
-        // 仿真模式下订阅初始位姿
-        start_sub_ =
-            nh.subscribe("/initialpose", 1, &PlannerManager::startCallback, this);
+        // Never overwrite measured localization with an RViz initial pose.
+        if (!measured_guidance_)
+            start_sub_ = nh.subscribe("/initialpose", 1, &PlannerManager::startCallback, this);
         // 订阅动态障碍物信息话题
         dyn_obs_sub_ = nh.subscribe("/onboard_detector/dynamic_obstacles_info", 10, 
                                      &PlannerManager::dynamicObstaclesCallback, this);
@@ -2305,12 +2313,82 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         have_odom_ = true;
     }
 
+    bool PlannerManager::guidanceReadyLocked(const ros::Time& now) const
+    {
+        ros::Time map_stamp;
+        map_stamp.fromNSec(sdf_map_->integratedCloudStampNs());
+        const auto fresh = [&](const ros::Time& stamp) {
+            return !stamp.isZero() && stamp <= now && (now - stamp).toSec() < 0.5;
+        };
+        return have_odom_ && fresh(measured_stamp_) && fresh(map_stamp);
+    }
+
+    void PlannerManager::publishHeadingLocked(bool valid, double yaw)
+    {
+        if (!measured_guidance_) return;
+        // A single world-frame heading, or an empty array to revoke it.
+        geometry_msgs::PoseArray cue;
+        cue.header.frame_id = "world";
+        cue.header.stamp = ros::Time::now();
+        if (valid && std::isfinite(yaw) && guidanceReadyLocked(cue.header.stamp)) {
+            geometry_msgs::Pose target;
+            target.position.x = odom_pos_.x();
+            target.position.y = odom_pos_.y();
+            target.orientation = tf::createQuaternionMsgFromYaw(yaw);
+            cue.poses.push_back(target);
+        }
+        heading_cue_pub_.publish(cue);
+    }
+
     void PlannerManager::odometryCallback(const nav_msgs::OdometryConstPtr &msg)
     {
         // Overflowing pedestrian frames use the same world pose snapshot.
+        std::unique_lock<std::mutex> fsm_lock(fsmMutex_, std::defer_lock);
+        if (measured_guidance_) fsm_lock.lock();
         std::unique_lock<std::mutex> pose_lock(dynObsMutex_, std::defer_lock);
         if (planner_ == 3 && (gazebo_sim_ || !simulation_)) pose_lock.lock();
 
+        if (measured_guidance_) {
+            // Faster-LIO reports the IMU pose. Apply the static mounting transform
+            // at the measurement epoch, never mix a latest TF with an old position.
+            const auto stamp = msg->header.stamp;
+            const auto now = ros::Time::now();
+            try {
+                if (stamp.isZero() || stamp > now || (now-stamp).toSec() >= 0.5 ||
+                    stamp <= measured_stamp_ || msg->header.frame_id.empty() || msg->child_frame_id.empty())
+                    throw tf::TransformException("invalid or stale odometry header");
+                const auto& q = msg->pose.pose.orientation;
+                const double norm = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w;
+                if (!std::isfinite(norm) || std::abs(norm-1.) > 0.01)
+                    throw tf::TransformException("invalid orientation");
+                tf::StampedTransform world_from_frame, body_from_cane;
+                tf_listener_.lookupTransform("world", msg->header.frame_id, stamp, world_from_frame);
+                tf_listener_.lookupTransform(msg->child_frame_id, "cane_base", stamp, body_from_cane);
+                tf::Transform frame_from_body;
+                tf::poseMsgToTF(msg->pose.pose, frame_from_body);
+                const auto pose = world_from_frame * frame_from_body * body_from_cane;
+                const auto& t = pose.getOrigin();
+                const Eigen::Vector3d position(t.x(), t.y(), t.z());
+                const double yaw = tf::getYaw(pose.getRotation());
+                if (!position.allFinite() || !std::isfinite(yaw))
+                    throw tf::TransformException("nonfinite measured pose");
+                odom_pos_ = position;
+                odom_vel_.setZero(); // no measured human gait state
+                start_state_ << position.x(), position.y(), yaw;
+                measured_stamp_ = stamp;
+                have_odom_ = true;
+                geometry_msgs::PoseStamped feedback;
+                feedback.header.frame_id = "world";
+                feedback.header.stamp = stamp;
+                tf::poseTFToMsg(pose, feedback.pose);
+                measured_pose_pub_.publish(feedback);
+            } catch (const tf::TransformException& ex) {
+                publishHeadingLocked(false);
+                have_odom_ = false;
+                ROS_WARN_THROTTLE(1., "[Guidance] Reject localization: %s", ex.what());
+            }
+            return;
+        }
         // Gazebo mode: read odom directly (planar_move publishes in "odom" frame, identity to "world")
         if (gazebo_sim_)
         {
@@ -2452,6 +2530,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
 
     void PlannerManager::resetCorridorForGoalLocked()
     {
+        publishHeadingLocked(false);
         corridor_failure_capture_.resetForGoal();
         if (planner_==3) {
             publishSelectedFootstepsLocked(ros::Time::now(),false);
@@ -2836,6 +2915,15 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         static bool success1 = false;
         static bool success2 = false;
         fsm_num++;
+        if (measured_guidance_) {
+            std::lock_guard<std::mutex> lock(dynObsMutex_);
+            if (!guidanceReadyLocked(ros::Time::now()) ||
+                (pedestrians_enabled_ && !pedestrianDataValid(ros::Time::now()))) {
+                publishHeadingLocked(false);
+                if (exec_state_ == MPC_STEP) changeFSMExecState(REPLAN_TRAJ);
+                return;
+            }
+        }
         if (planner_==3 && pedestrians_enabled_) {
             std::lock_guard<std::mutex> lock(dynObsMutex_);
             if (!pedestrianDataValid(ros::Time::now())) {
@@ -3201,6 +3289,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         // Search, route materialization, LFPC initialization and activation all
         // belong to this goal. Queued goals are accepted only after commit.
         if(exec_state_!=GEN_NEW_TRAJ && exec_state_!=REPLAN_TRAJ)return;
+        if (measured_guidance_ && !guidanceReadyLocked(ros::Time::now())) return;
         const bool found=callAstarPlan();
 #ifdef CANE_MANAGER_INTERLEAVING_TEST
         if(after_initial_search_test_hook_)after_initial_search_test_hook_();
@@ -3743,7 +3832,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         last_com_pos_ = com_init_pos.head(2);
 
         // 更新odom初始位置
-        odom_pos_ = com_init_pos;
+        if (!measured_guidance_) odom_pos_ = com_init_pos;
         if(timed_sim_execution_)odom_vel_=init_v_state;
     }
 
@@ -3893,6 +3982,18 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         if(!initial_route_active_)return false; // a newly accepted goal requires its own initial search
         // 从缓存获取动态障碍物
         Eigen::Vector3d current_com = lfpc_model_->getCOMPos();
+        if (measured_guidance_) {
+            if (!guidanceReadyLocked(schedule_epoch)) {
+                publishHeadingLocked(false);
+                return false;
+            }
+            // Independent nominal rollout at every observation. No step counter,
+            // foot alternation or accumulated predicted displacement on the plant.
+            lfpc_model_->reset(Eigen::Vector3d(0., 0., start_state_(2)),
+                               Eigen::Vector3d(odom_pos_.x(), odom_pos_.y(), 0.), LEFT_LEG, 0);
+            current_com = lfpc_model_->getCOMPos();
+            mpc_controller_->resetWarmStart("MEASURED_ROOT");
+        }
         if (gazebo_sim_)
         {
             Eigen::Vector3d actual_com(odom_pos_(0), odom_pos_(1), 0.0);
@@ -3926,11 +4027,23 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             updateCorridorPreviewLocked(pose,true,schedule_epoch);
             return false;
         }
-        Eigen::Vector2d foot_pos = lfpc_model_->getFootPosition();
-
-        // 记录当前位置
-        mpc_com_path_.push_back(current_com);
-        mpc_feet_path_.push_back(Eigen::Vector3d(foot_pos(0), foot_pos(1), 0.0));
+        if (measured_guidance_) {
+            // No foot sensor. Retain a bounded trace of distinct measured poses
+            // even when the user stays at a goal or pauses for several minutes.
+            if (mpc_com_path_.empty() ||
+                (current_com - mpc_com_path_.back()).head<2>().norm() >= .02) {
+                if (mpc_com_path_.size() >= 2000) {
+                    mpc_com_path_.erase(mpc_com_path_.begin());
+                    mpc_step_path_.erase(mpc_step_path_.begin());
+                }
+                mpc_com_path_.push_back(current_com);
+                mpc_step_path_.push_back(current_com);
+            }
+        } else {
+            const auto foot_pos = lfpc_model_->getFootPosition();
+            mpc_com_path_.push_back(current_com);
+            mpc_feet_path_.push_back(Eigen::Vector3d(foot_pos(0), foot_pos(1), 0.0));
+        }
 
         // 正交投影重锚定 + 前向截断
         reanchorWaypoint(current_com.head(2));
@@ -3940,6 +4053,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         // 只在物理上靠近最终目标时才宣布到达
         if (dist_to_final < global_wp_arrival_radius_)
         {
+            publishHeadingLocked(false);
             mpc_controller_->clearTimedPedestrians();
             publishTimedCollisionLocked(ros::Time::now(), false);
             publishSelectedFootstepsLocked(ros::Time::now(), false);
@@ -3966,7 +4080,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         // (waypoint 间距可能较大，索引不变但机器人仍在前进)
         double moved = (current_com.head(2) - last_com_pos_).norm();
         const double progress_eps = gazebo_sim_ ? 0.01 : 0.03;
-        if (moved > progress_eps)
+        if (measured_guidance_ || moved > progress_eps)
             mpc_stuck_steps_ = 0;
         else
             mpc_stuck_steps_++;
@@ -4228,7 +4342,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             global_waypoints_=std::move(pending_route);global_wp_idx_=0;++corridor_preview_revision_;
             reanchorWaypoint(current_com.head<2>());global_replan_reason_="SUCCESS";
         }
-        if (plan_safe_to_walk && !stop_recovery_holding) {
+        if (!measured_guidance_ && plan_safe_to_walk && !stop_recovery_holding) {
             // Admit lightweight execution, or integrate the other plant adapter,
             // immediately after authorization and before debug/visual output.
             const auto integration_started=std::chrono::steady_clock::now();
@@ -4401,6 +4515,8 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             (prediction_epoch-planned_frame.stamp).toSec():-1.;
         publishTimedCollisionLocked(prediction_epoch, !step_unavailable, display_age);
         publishSelectedFootstepsLocked(prediction_epoch, !step_unavailable);
+        if (measured_guidance_)
+            publishHeadingLocked(plan_safe_to_walk && !step_unavailable, corridor_pose.z() + control.z());
         publishMpcStopAdvice(stop_reason);
         publishHumanResponseLocked(step_reason);
         if (step_unavailable)
@@ -4497,8 +4613,8 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
             last_theta_ = theta_new;
         }
 
-        // 非Gazebo模式：用LFPC更新odom
-        if (!gazebo_sim_)
+        // LFPC advances the lightweight simulation only.
+        if (simulation_ && !gazebo_sim_)
         {
             odom_pos_(0) = new_com(0);
             odom_pos_(1) = new_com(1);
@@ -4506,7 +4622,7 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
         }
 
         // 发布模拟里程计
-        publishSimOdom();
+        if (!measured_guidance_) publishSimOdom();
 
         // 发布 FOV 范围和当前 waypoint 可视化
         publishFovRange();

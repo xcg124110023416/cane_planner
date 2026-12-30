@@ -5,6 +5,7 @@
 #include <Eigen/StdVector>
 
 #include <queue>
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <ros/ros.h>
@@ -29,6 +30,7 @@ class MapROS;
 
 class SDFMap {
 public:
+  uint64_t integratedCloudStampNs() const { return integrated_cloud_ns_.load(); }
   SDFMap();
   ~SDFMap();
 
@@ -111,6 +113,7 @@ private:
   unique_ptr<RayCaster> caster_;
   std::shared_ptr<onboardDetector::dynamicDetector> detector_;
   friend MapROS;
+  std::atomic<uint64_t> integrated_cloud_ns_{0};
 
   bool is_simulation_;  
   std::vector<std::pair<Eigen::Vector3d, Eigen::Vector3d>> freeRegions_;

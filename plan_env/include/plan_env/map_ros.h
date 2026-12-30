@@ -126,6 +126,8 @@ private:
 
   // data
   // flags of map state
+  // Preserve the input timestamp through the three independent map timers.
+  ros::Time cloud_stamp_, fused_stamp_, inflated_stamp_;
   bool local_updated_, esdf_need_update_, map_inflate_, local_map_ready_;
   bool moving_cloud_window_ = false;
   bool simulation_scene_changed_ = false;

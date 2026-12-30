@@ -138,6 +138,11 @@ namespace cane_planner
         bool have_odom_, have_target_;
         bool simulation_;                 // 里程计来源：true=仿真odom, false=真实TF
         int planner_;                     // 1=A*, 2=kinodynamic, 3=MPC
+        bool measured_guidance_ = false;
+        ros::Time measured_stamp_;
+        ros::Publisher measured_pose_pub_, heading_cue_pub_;
+        bool guidanceReadyLocked(const ros::Time& now) const;
+        void publishHeadingLocked(bool valid, double yaw = 0.);
         bool gazebo_sim_;                 // true=Gazebo mode (publish cmd_vel)
         double no_replan_thresh_, replan_thresh_;
 

@@ -211,6 +211,7 @@ namespace fast_planner
     map_->updateFreeRegions(buildDynamicFreeRegions());
     int num = point_cloud_.points.size();
     map_->inputPointCloud(point_cloud_, num, camera_pos_);
+    fused_stamp_ = cloud_stamp_;
 
     local_updated_ = false;
     local_map_ready_ = true;
@@ -244,6 +245,7 @@ namespace fast_planner
     std::lock_guard<std::mutex> lock(map_mutex_);
     if(map_inflate_){
       map_->clearAndInflateLocalMap();
+      inflated_stamp_ = fused_stamp_;
       map_inflate_ = false;
       esdf_need_update_ = true;
     }
@@ -261,6 +263,7 @@ namespace fast_planner
     auto t2 = ros::Time::now();
     esdf_time_ += (t2 - t1).toSec();
     max_esdf_time_ = max(max_esdf_time_, (t2 - t1).toSec());
+    map_->integrated_cloud_ns_.store(inflated_stamp_.toNSec());
     esdf_num_++;
     if (show_esdf_time_)
       ROS_WARN("ESDF t: cur: %lf, avg: %lf, max: %lf", (t2 - t1).toSec(), esdf_time_ / esdf_num_,
@@ -460,6 +463,7 @@ namespace fast_planner
     point_cloud_.height = 1;
     point_cloud_.is_dense = cloud_temp.is_dense;
     point_cloud_.header = cloud_temp.header;
+    cloud_stamp_ = point_cloud_.empty() ? ros::Time() : msg->header.stamp;
 
     if (map_->isInMap(camera_pos_))// exceed mapped region
     {
