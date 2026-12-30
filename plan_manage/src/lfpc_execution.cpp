@@ -203,8 +203,6 @@ bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_
     };
     if(!in_corridor(support_foot))return finish("INVALID_STATIC_CORRIDOR");
     for(const auto& s:samples) {
-        // The spatial corridor constrains COM samples and the support foot. Future human-cane
-        // envelopes are used only for time-matched pedestrian collision checks.
         if(!in_corridor(s.position.head<2>()))return finish("INVALID_STATIC_CORRIDOR");
     }
     if(collision_->getStaticMapRevision()!=(rebuild?snapshot_revision:execution_map_revision_))return finish("INVALID_STATIC_CORRIDOR");
@@ -216,16 +214,8 @@ bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_
     const auto authorized=ros::Time::now();
     if(!authorizePedestrianFrameLocked(frame,authorized))return finish("DYNAMIC_DATA_INVALID");
     if(admission_only)return true;
-    TimedPedestrianCollision dynamic_check;
-    if(!dynamic_check.bind(obstacles,mpc_controller_->robotFootprintAt(V::Zero(),0.)))return finish("DYNAMIC_DATA_INVALID");
-    const double age=frame.enabled && mpc_controller_->timedCollisionEnabled()?(authorized-frame.stamp).toSec():0.;
-    for(const auto& s:samples) {
-        const double future=std::max(0.,s.phase-target);
-        if(!dynamic_check.intersects(s.position.head<2>(),age+future,s.yaw))continue;
-        ROS_WARN_THROTTLE(.5,"[MPC execution] TIMED_EXECUTION_COLLISION phase=%.3f/%.3f future=%.3f s",
-            execution_phase_,duration,future);
-        break;
-    }
+    if(!TimedPedestrianCollision::validGeometry(obstacles,mpc_controller_->robotFootprintAt(V::Zero(),0.)))
+        return finish("DYNAMIC_DATA_INVALID");
     lfpc_model_->copyState(executed);execution_phase_=target;
     odom_pos_=executed.getCOMPos();odom_vel_=executed.getNextIterState();
     if(target>=duration-1e-12) {
@@ -241,6 +231,7 @@ bool PlannerManager::advanceExecutionLocked(const ros::Time& now,bool admission_
         if(mpc_timed_plan_pub_ && (!frame.enabled || obstacles.empty()))
             mpc_timed_plan_pub_.publish(markers);
         if(frame.enabled && !obstacles.empty()) {
+            const double age=mpc_controller_->timedCollisionEnabled()?(authorized-frame.stamp).toSec():0.;
             size_t display_count=0;
             for(const auto& s:samples)if(s.phase>=target) {
                 const double future=s.phase-target;

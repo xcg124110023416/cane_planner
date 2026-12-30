@@ -28,7 +28,7 @@ sampling. Touching or crossing the boundary gives zero clearance. Charge
 `w_corridor_margin * max(0, d_corridor_comfort - min_gap)^2` once per sequence.
 When the footprint is disabled the geometry reduces to the COM point. The
 corridor score is disabled by default. Pedestrian SAT still applies at
-STOP recovery and optionally during full-horizon rejection.
+STOP recovery.
 
 When margin diagnostics are enabled, `/mpc/optimization_evidence` appends
 `[min_sat_gap_m,sat_gap_observation_age_s]` after both iteration cost arrays.
@@ -70,8 +70,7 @@ walking only after `mpc/stop_recovery_cycles` (default `3`) consecutive feasible
 cycles passing temporal admission and clear of predicted pedestrian overlap.
 Only the 10 Hz FSM replans during STOP. The 50 Hz execution timer cannot
 advance the streak. The planner publishes `STOP_RECOVERY_WAIT` while confirming.
-An overlap in the admission check (first step by default, full horizon with
-`timed_rollout_reject`) resets the streak and publishes `STOP_RECOVERY_OVERLAP`.
+An overlap at the root or during the first step resets the streak and publishes `STOP_RECOVERY_OVERLAP`.
 Infeasible plans and invalid inputs also reset the streak.
 
 The lightweight SANDO launch enables `mpc/timed_goal_section_enable` and sets
@@ -195,17 +194,14 @@ different regions. Do not query the static map per rollout point: FIRI owns that
 certificate, and the manager checks its selected-map revision before admission.
 FIRI certifies current-pose hull containment and current pedestrian exclusion
 before MPPI. During rollout, future human-cane envelopes provide the geometry
-for optional corridor scoring and full-horizon SAT when
-`mpc/timed_rollout_reject=true`. By default, only the corridor gate determines
-rollout geometry feasibility. Intermediate step-root turn poses retain their
-yaw and time. Default walking admission skips timed SAT for the human-cane envelope. STOP recovery checks the root and first step.
+for optional corridor scoring. The corridor gate determines rollout geometry feasibility. Intermediate step-root turn poses retain their
+yaw and time. Walking admission skips timed SAT for the human-cane envelope. STOP recovery checks the root and first step.
 See [lfpc-timed-collision.md](./lfpc-timed-collision.md).
 A sequence must complete the horizon under the active rollout checks, or
 terminate at the actual final goal.
 
 The weighted mean must pass the same full rollout evaluator: a mean of feasible
-controls can cross the gap in a nonconvex union. When full-horizon rejection is
-enabled, the reevaluation also catches time-dependent collisions. The first
+controls can cross the gap in a nonconvex union. The first
 step must pass the admission check before it can be executed.
 If valid, it becomes the next proposal. Retain the lowest-cost verified weighted
 iterate as the optimized candidate. Raw seeds participate in sampling and
@@ -232,7 +228,7 @@ the RViz display is a nominal plan snapshot and does not promise execution of
 the whole horizon. See the operator marker contract for colors and clearing.
 
 The manager validates the original observation token and the certified corridor
-before accepting a step. Time-matched pedestrian overlap is recorded. An
+before accepting a step. Only STOP recovery checks for predicted pedestrian overlap. An
 unavailable step clears the warm start and holds the lightweight plant in place.
 The final source check can make an apparently successful optimizer result
 unavailable. Lightweight
@@ -254,7 +250,7 @@ the actual full LFPC state. Other response effects are not enabled.
 
 When the delayed first action differs from the nominal one, build its own COM
 reference corridor with the current-pose hull and current pedestrians, then
-check its support foot/COM union and time-matched pedestrian SAT with the same
+check its support foot/COM union and observation validity with the same
 executor validator. Preflight does not advance the plant. It can reject a safe
 nominal plan's unsafe delayed action before publishing OK. Normal 20ms execution
 checks continue afterward; nominal MPPI snapshots remain reference predictions,
@@ -312,7 +308,7 @@ Measure the full-footprint overhead with the opt-in same-budget benchmark in
 [the corridor usage guide](../../PLANNER3_CORRIDOR_USAGE.md).
 Finite sampling can miss feasible routes. Fixed gait does not add waiting/speed
 actions. Current-frame DWCG excludes currently occupied pedestrian space even if timed SAT
-predicts it will later be vacated; timed SAT remains an additional future check.
+predicts it will later be vacated; timed SAT applies during STOP recovery.
 Periodic full global A* supplies candidate references before MPPI; see
 [periodic-global-reference.md](periodic-global-reference.md). Sampled CV
 collision checks and time-driven lightweight execution retain the timed-checker limitations;

@@ -166,7 +166,6 @@ void MpcController::setParam(ros::NodeHandle &nh)
     nh.param("mpc/nominal_al", cfg_.nominal_al, 0.25);
     nh.param("mpc/nominal_aw", cfg_.nominal_aw, 0.1);
     nh.param("mpc/timed_collision_enable", cfg_.timed_collision_enable, true);
-    nh.param("mpc/timed_rollout_reject", cfg_.timed_rollout_reject, false);
     nh.param("mpc/timed_corridor_violation_weight", cfg_.timed_corridor_violation_weight, 6.);
     nh.param("mpc/timed_goal_balance_weight", cfg_.timed_goal_balance_weight, 1.);
     if (!std::isfinite(cfg_.timed_goal_balance_weight) || cfg_.timed_goal_balance_weight<0.) {
@@ -544,13 +543,12 @@ bool MpcController::revalidateTimedPath(double age, AdmissionMode mode)
     if (!last_plan_valid_) return false;
     if (timed_collision_.empty() && timed_input_valid_) return true;
     const bool reject_overlap = mode == AdmissionMode::Strict;
-    const bool check_overlap = mode != AdmissionMode::Walking || cfg_.timed_rollout_reject;
+    const bool check_overlap = mode != AdmissionMode::Walking;
     last_debug_metrics_.timed_execution_checked = check_overlap;
-    const size_t checked_samples = cfg_.timed_rollout_reject ? best_path_.size() : first_step_samples_;
+    const size_t checked_samples = first_step_samples_;
     const bool valid = timed_input_valid_ && std::isfinite(age) && age >= 0. &&
                        best_path_.size() == best_times_.size() && best_path_.size()==best_yaws_.size() &&
                        checked_samples > 0 && checked_samples <= best_path_.size();
-    // The execution-epoch witness takes precedence over an older search witness.
     collision_witness_ = CollisionWitness();
     bool safe = check_overlap && valid && timedFree(timed_root_,0.,age,timed_root_yaw_,reject_overlap);
     for (size_t i=0; safe && i<checked_samples; ++i)
@@ -847,7 +845,6 @@ bool MpcController::advance(LFPC& state,double action,std::vector<Eigen::Vector3
                     cfg_.footprint.cane_length * Eigen::Vector2d(std::cos(yaw), std::sin(yaw));
                 step_timed_penalty = std::max(step_timed_penalty, timedCorridorPenalty(tip, elapsed, TimedPoint::CaneTip));
             }
-            if (cfg_.timed_rollout_reject && !timedFree(initial_com.head<2>(),elapsed,timed_observation_age_,yaw)) return false;
             if (action != 0. && clearance && *clearance > 0.) {
                 *clearance = ConvexCorridor::footprintClearance(corridor_boundary_, initial_com.head<2>(),
                                                                 relativeFootprint(yaw), *clearance);
@@ -890,7 +887,6 @@ bool MpcController::advance(LFPC& state,double action,std::vector<Eigen::Vector3
                     timedCorridorPenalty(p + walk_tip_offset, time, TimedPoint::CaneTip));
             }
         }
-        if (cfg_.timed_rollout_reject && !timedFree(p,time,timed_observation_age_,walk_yaw)) return false;
         if (clearance && *clearance > 0.)
             *clearance = ConvexCorridor::footprintClearance(corridor_boundary_, p, walking_shape, *clearance);
     }
@@ -1263,9 +1259,6 @@ Eigen::Vector3d MpcController::plan(const LFPC::Ptr& base,const Eigen::Vector3d&
     const bool root_inside = timed_corridor_active_ ?
         std::isfinite(timedCorridorPenalty(timed_root_,0.)) : corridorFree(timed_root_,0.);
     if (!root_inside) {
-        publishSampleTrajectories({},Eigen::VectorXd());return finish();
-    }
-    if (cfg_.timed_rollout_reject && !timedFree(timed_root_,0.,timed_observation_age_,timed_root_yaw_)) {
         publishSampleTrajectories({},Eigen::VectorXd());return finish();
     }
     prepareCorridorBoundary();

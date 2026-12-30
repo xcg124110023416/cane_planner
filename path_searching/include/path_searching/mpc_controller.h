@@ -58,7 +58,6 @@ public:
         double nominal_aw = 0.1; // LFPC bias; ~0.536 m steady lateral foot spacing at launch timing
 
         bool timed_collision_enable = true;
-        bool timed_rollout_reject = false;
         double timed_corridor_violation_weight = 6.;
         double timed_goal_balance_weight = 1.;
         double timed_robot_radius = 0.25;

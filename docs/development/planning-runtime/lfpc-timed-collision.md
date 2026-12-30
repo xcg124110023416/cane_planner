@@ -30,7 +30,7 @@ subtract the incoming phase, and accumulate actual elapsed time through ancestry
 Re-roll the selected sequence with identical model times and corridor checks.
 Full-footprint mode adds <=5-degree intermediate turn poses at each
 step root, at that root model time. Keep path/yaw/time arrays together through replay
-and actual execution-age recheck. Legacy point/circle mode retains original samples.
+and STOP recovery checks. Legacy point/circle mode retains original samples.
 
 ## Support-foot containment
 
@@ -44,16 +44,11 @@ membership alone does not rule out such a crossing.
 
 Manager binds hulls/velocities/source age under the existing nonrecursive accepted
 observation lock, after geometry and before MPPI optimization. Freshness, original stamp,
-receipt and generation authorization remain mandatory. The default rollout gate
-checks corridor containment. With `mpc/timed_rollout_reject=true`, rollouts
-also reject collisions at time zero and across the full prediction horizon.
-Default walking admission skips the human-cane overlap query. The observation
-token is still required. STOP recovery checks the
-current pose and first support phase including the turn and endpoint. A predicted
-overlap prevents recovery. The optional full-horizon mode retains the selected
-trajectory overlap diagnostic at admission. A pending global reference still needs a valid
+receipt and generation authorization remain mandatory. Rollouts check corridor containment. Walking admission
+validates the observation token without testing predicted overlap. STOP recovery
+checks the current pose and first support phase including the turn and endpoint.
+A predicted overlap prevents recovery. A pending global reference still needs a valid
 planning corridor, MPPI result and current observation token before adoption.
-The optional full-horizon rollout gate still controls candidate filtering.
 One bounded collision witness retains COM, future offset and source age at check.
 
 Production lightweight mode (planner3 && simulation && !gazebo) queues the first
@@ -86,12 +81,9 @@ revision. Reject a map revision change during planning before admission.
 Grid snapshots and revision reads use the local producer mutex. The local
 revision changes on changed ESDF distance values/reset, not identical recomputes;
 unselected local updates do not invalidate a fixed global static backend. Do not apply future full-hull static SAT or
-full-hull containment in that spatial corridor. Dynamic checks retain the complete
-human-cane envelope at current/proposed poses, nominal LFPC samples, additional
-20ms samples and root yaw sweep. Reauthorize that original current token immediately
-before advance. Dynamic query time is source_age + max(0,sample_phase-target_phase).
-Current/proposed poses use the current epoch. Remaining poses use their
-remaining phase offset. Overlap during this check is logged. If the execution
+full-hull containment in that spatial corridor. Reauthorize the original observation token and
+validate geometry before advancing. The remaining-step prediction is used
+for visualization only. If the execution
 corridor, observation token, clock or LFPC state cannot support a step, the
 lightweight plant holds its current pose and publishes a zero-twist heartbeat.
 Fresh valid inputs may resume the checked remainder. The diagnostic preserves
@@ -109,10 +101,10 @@ diagnostics separately report actual advancement and plant holds.
 Default FIRI excludes static cells and current pedestrians, with the actual
 current human-cane hull protected. The optional `mpc/timed_corridor_enable` mode
 uses FIRI regions certified against the swept pedestrian occupancy of each
-window and retains the same execution-age SAT check. Candidate and output rollouts
+window. Candidate and output rollouts
 require the COM and support feet to stay in the spatial union of all windows.
 Only cane-tip window violations incur a time-discounted distance cost.
-First-step execution uses the spatial union and the execution-age SAT check.
+First-step execution uses the spatial union.
 
 This certifies only sampled configured rigid-envelope poses
 under CV; no continuous swept LIPM, acceleration/turning uncertainty or physical
@@ -144,7 +136,7 @@ planning visualization, with original epoch/geometry and `Plan +seconds` labels;
 do not replace it with 20ms execution markers. It has the same bounded .6s
 lifetime. STOP/invalid/empty/reset/arrival clear this snapshot; a fresh empty or
 disabled source in the execution path clears it immediately as well. This topic
-can show overlap after the admitted first step with default corridor-only sampling. Recorders
+can show overlap after the admitted first step during normal walking. Recorders
 capture both planning and execution visualizations. Regress that a >1s planning
 horizon remains visible after a .02s execution tick while timed_best_path still
 contains only the checked remainder, and that expiry/empty input clears the
@@ -156,7 +148,7 @@ STOP), stopped, current accepted generation, validation seconds. The 33-field
 planning diagnostic keeps21=1 when a step is queued without immediate integration.
 
 Debug indices 0–25 retain positions; 5=timed rejected edge/query count,
-19=spatial-only mode. Append 26=timed active, 27=point checks (search/replay/final),
+19=spatial-only mode. Append 26=timed active, 27=point checks at admission,
 28=admission overlap checked, 29=check passed (only meaningful if 28=1). Distance/CPA metrics remain unavailable;
 SAT axis projection gaps must not be reported as Euclidean clearance. Final plan
 validity is false after execution rejection. MPPI optimization evidence describes
@@ -165,10 +157,10 @@ sampling/weighted-update replay; execution safety is independently indicated by
 plant advances. See [lfpc-mppi.md](./lfpc-mppi.md) for the optimizer contract.
 
 Tests cover SAT contact/containment/rotated separation/invalid/empty/CV;
-controller sample timing/copy/reset, first-step admission with a colliding suffix, full-horizon opt-in rejection, source age,
+controller sample timing/copy/reset, first-step admission with a colliding suffix, source age,
 latency rejection and ablation; manager captured snapshot and source-age binding,
 matched future marker/path stamps and empty cleanup, continued advancement during
-reported overlap, and frozen odometry without STOP advice when a step is unavailable. Add exact LFPC endpoint equivalence, phase and
+predicted overlap, and frozen odometry without STOP advice when a step is unavailable. Add exact LFPC endpoint equivalence, phase and
 support switching; a blocked retained reference must allow a safe remaining step
 to finish and a fresh global candidate/MPPI plan to be adopted at the boundary;
 an actual midphase blocker must preserve state/foot/phase and resume after clear.

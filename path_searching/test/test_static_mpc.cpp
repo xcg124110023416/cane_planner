@@ -117,7 +117,6 @@ public:
         c.cfg_.goal_arrival_threshold=.2;seed(c,0);
     }
     static void timedEnable(MpcController& c,bool value) {c.cfg_.timed_collision_enable=value;}
-    static void timedRolloutReject(MpcController& c) {c.cfg_.timed_rollout_reject=true;}
     static void passingMode(MpcController& c,bool enabled) {c.cfg_.passing_mode_enable=enabled;}
     static MpcController::PassingIteration passingGroup(const MpcController& c,
             const std::vector<double>& costs, const std::vector<int>& modes) {
@@ -820,7 +819,7 @@ TEST(PassingModeRuntime, RequiresBothSidesAndFavorsSupportedLowCostGroup) {
     EXPECT_EQ(both.selected_mode,-1);
 }
 
-TEST(PassingModeRuntime, SymmetricHeadOnGroupingAvoidsRejectedAverage) {
+TEST(PassingModeRuntime, SymmetricHeadOnGroupingSelectsOneSide) {
     MpcController baseline, grouped;
     const auto model=StaticMpcTestAccess::model();
     for (auto* controller : {&baseline,&grouped}) {
@@ -828,7 +827,6 @@ TEST(PassingModeRuntime, SymmetricHeadOnGroupingAvoidsRejectedAverage) {
         StaticMpcTestAccess::horizon(*controller, 8);
         StaticMpcTestAccess::sampling(*controller, 256, 1, .35);
         controller->setConvexCorridor({box(-3.,9.,-6.,6.)});
-        StaticMpcTestAccess::timedRolloutReject(*controller);
         ASSERT_TRUE(controller->setTimedPedestrians({movingBox({1.5,0.}, {-.35,0.})},0.));
     }
     StaticMpcTestAccess::passingMode(grouped,true);
@@ -837,7 +835,7 @@ TEST(PassingModeRuntime, SymmetricHeadOnGroupingAvoidsRejectedAverage) {
     const auto command=grouped.plan(model,goal);
     ASSERT_TRUE(baseline.lastPlanValid());
     ASSERT_TRUE(grouped.lastPlanValid());
-    EXPECT_GT(baseline.optimizationEvidence().weighted_rejects,0);
+    EXPECT_EQ(0,baseline.getDebugMetrics().timed_collision_checks);
     const auto& evidence=grouped.optimizationEvidence();
     EXPECT_EQ(baseline.optimizationEvidence().valid,evidence.valid);
     ASSERT_EQ(evidence.passing_iterations.size(),1u);
@@ -883,9 +881,9 @@ TEST(PassingModeRuntime, SingleAvailableSideKeepsOriginalWeightsAndControl) {
         StaticMpcTestAccess::configure(*controller);
         StaticMpcTestAccess::horizon(*controller, 8);
         StaticMpcTestAccess::sampling(*controller, 256, 1, .35);
+        // Keep the pedestrian center above the entire corridor so only one passing side exists.
         controller->setConvexCorridor({box(-3.,9.,-6.,.10)});
-        StaticMpcTestAccess::timedRolloutReject(*controller);
-        ASSERT_TRUE(controller->setTimedPedestrians({movingBox({1.5,0.}, {-.35,0.})},0.));
+        ASSERT_TRUE(controller->setTimedPedestrians({movingBox({1.5,.30}, {-.35,0.})},0.));
     }
     StaticMpcTestAccess::passingMode(grouped,true);
     const Eigen::Vector3d goal(4.,0.,0.);
@@ -1020,7 +1018,7 @@ TEST(TimedMpcRuntime, WalkingAdmissionDoesNotRejectFootCrossing) {
     EXPECT_TRUE(c.lastPlanValid());
 }
 
-TEST(TimedMpcRuntime, CrossingBeyondFirstStepOnlyRejectsWhenFullHorizonEnabled) {
+TEST(TimedMpcRuntime, CrossingBeyondFirstStepDoesNotBlockRecovery) {
     auto m=StaticMpcTestAccess::model();MpcController c;
     StaticMpcTestAccess::configure(c);StaticMpcTestAccess::horizon(c,3);StaticMpcTestAccess::straightSampling(c);
     c.setCollision(StaticMpcTestAccess::wideMap());c.setConvexCorridor({box(-9,9,-9,9)});
@@ -1034,18 +1032,17 @@ TEST(TimedMpcRuntime, CrossingBeyondFirstStepOnlyRejectsWhenFullHorizonEnabled) 
     EXPECT_TRUE(c.timedCollision().intersects(target, time));
     EXPECT_TRUE(c.revalidateTimedPath(0.));
     EXPECT_EQ(c.getBestTimes().back(), time);
+    ASSERT_GT(time, first_duration);
+    EXPECT_TRUE(c.revalidateTimedPath(0., MpcController::AdmissionMode::StopRecovery));
+    EXPECT_TRUE(c.getDebugMetrics().timed_execution_safe);
 
     StaticMpcTestAccess::marginCost(c,true);
     c.plan(m,Eigen::Vector3d(5,0,0));ASSERT_TRUE(c.lastPlanValid());
     EXPECT_DOUBLE_EQ(-1., c.getDebugMetrics().min_sat_gap);
     EXPECT_TRUE(c.revalidateTimedPath(0.));
 
-    StaticMpcTestAccess::timedRolloutReject(c);
-    c.plan(m,Eigen::Vector3d(5,0,0));EXPECT_FALSE(c.lastPlanValid());
-    ASSERT_TRUE(c.collisionWitness().valid);EXPECT_GT(c.collisionWitness().future_time,first_duration);
-    EXPECT_GT(c.getDebugMetrics().dynamic_reject_count,0);
-    EXPECT_GT(c.getDebugMetrics().timed_collision_checks,0);
-    EXPECT_TRUE(c.getBestPath().empty());EXPECT_TRUE(c.getBestTimes().empty());
+    EXPECT_FALSE(c.collisionWitness().valid);
+    EXPECT_EQ(0,c.getDebugMetrics().dynamic_reject_count);
     StaticMpcTestAccess::marginCost(c,false);
     // Fresh empty data clears prediction; static baseline command is unchanged.
     ASSERT_TRUE(c.setTimedPedestrians({},0.));

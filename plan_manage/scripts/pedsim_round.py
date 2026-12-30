@@ -187,7 +187,6 @@ def main():
     parser.add_argument('--human-response', action='store_true', help='Enable delayed human steering response (ideal execution by default)')
     parser.add_argument('--reaction-delay', type=float, help='Steering cue delay in seconds, with --human-response')
     parser.add_argument('--mpc-seed', type=int, help='Planner 3 sampling seed')
-    parser.add_argument('--timed-rollout-reject', action='store_true', help='Reject predicted pedestrian collisions across the full MPPI horizon')
     parser.add_argument('--timed-corridor', action='store_true', help='Explicitly enable the default Planner 3 time-layered corridor')
     parser.add_argument('--first-step-turn-limit-deg', type=float, help='MPPI absolute turn limit in degrees for each predicted step (0 disables)')
     parser.add_argument('--stop-recovery-cycles', type=int, help='Consecutive safe planning cycles required to resume walking after STOP')
@@ -235,7 +234,6 @@ def main():
         human_response_enable=args.human_response or None,
         human_reaction_delay=args.reaction_delay,
         mpc_random_seed=args.mpc_seed,
-        mpc_timed_rollout_reject=args.timed_rollout_reject or None,
         mpc_timed_corridor_enable=args.timed_corridor or None,
         mpc_first_step_turn_limit_deg=args.first_step_turn_limit_deg,
         mpc_stop_recovery_cycles=args.stop_recovery_cycles,

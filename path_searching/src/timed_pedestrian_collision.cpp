@@ -41,11 +41,15 @@ bool TimedPedestrianCollision::bind(const std::vector<Obstacle>& obstacles, doub
     }
     return bind(obstacles,robot);
 }
-bool TimedPedestrianCollision::bind(const std::vector<Obstacle>& obstacles,const Polygon& robot) {
-    clear();valid_=false;
+bool TimedPedestrianCollision::validGeometry(const std::vector<Obstacle>& obstacles,const Polygon& robot) {
     if(!convex(robot))return false;
     for(const auto& obstacle:obstacles)
         if(!convex(obstacle.hull) || !obstacle.velocity.allFinite())return false;
+    return true;
+}
+bool TimedPedestrianCollision::bind(const std::vector<Obstacle>& obstacles,const Polygon& robot) {
+    clear();valid_=false;
+    if(!validGeometry(obstacles,robot))return false;
     robot_=robot;obstacles_=obstacles;prepareAxes(0.);valid_=true;return true;
 }
 void TimedPedestrianCollision::prepareAxes(double yaw) const {

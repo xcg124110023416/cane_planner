@@ -18,6 +18,7 @@ public:
         Eigen::Vector2d center = Eigen::Vector2d::Constant(std::numeric_limits<double>::quiet_NaN());
     };
 
+    static bool validGeometry(const std::vector<Obstacle>& obstacles, const Polygon& relative_robot);
     bool bind(const std::vector<Obstacle>& obstacles, double robot_radius);
     bool bind(const std::vector<Obstacle>& obstacles, const Polygon& relative_robot);
     void clear();
