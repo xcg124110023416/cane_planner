@@ -2,7 +2,7 @@
 
 `cane_planner` 是面向智能导盲杖的 ROS1 Noetic 导航研究项目。导盲杖由人提供前进运动，系统主要负责转向与路径引导。
 
-**当前开发重点是 `mpc-lfpc-prototype` 分支中的 planner 3：A* 全局路径、FIRI 凸走廊与 LFPC/LIPM MPPI。** 主要验证入口为轻量仿真；仓库同时保留其他规划模式、Gazebo 仿真和早期实机控制接口。
+**当前分支 `planner3-hardware` 在 `mpc-lfpc-prototype` 的 Planner 3 基础上接入实测位姿和航向提示。** 轻量仿真、Gazebo 与实机引导分别使用独立的执行方式。无硬件测试见[实机接口现状](#实机接口现状)。
 
 planner 3 通过 MPPI 加权迭代优化连续转向序列，步长与步宽固定。当前实现以走廊并集约束质心和落脚点，并在停步恢复时检查当前及首步的人杖与行人凸包是否相交；早期 DRF-MPPI 的风险场与速度采样不在这条运行路径中。
 
@@ -257,17 +257,32 @@ planner 3 下两个 Gazebo 入口默认关闭行人。仓库自带动态世界�
 
 ## 实机接口现状
 
-现有实机入口仍以 planner 1、2 的 L1 路径跟踪为基础，例如：
+实机入口为 `kin_replan.launch`。Planner 1、2 继续使用 L1，默认 planner 2 会打开原有串口。**仅做软件验证时不要直接运行默认入口。** Planner 3 单独使用航向桥，默认串口关闭。
+
+### 无硬件验证
+
+在工作区完成 `catkin build plan_manage` 并加载 devel/setup.bash 后，在本仓库根目录运行
 
 ```bash
-roslaunch plan_manage kin_replan.launch planner:=2
+python3 plan_ctrl/test/test_heading_bridge.py
+python3 plan_manage/test/measured_guidance_smoke.py
 ```
 
-该入口会启动 RealSense、Livox 驱动和 Faster-LIO，需另外部署 `realsense2_camera`、`livox_ros_driver2`、`faster_lio`。实际传感器、串口及 TF 配置需与设备一致；启用行人时还需要单独运行有效检测源。
+脚本启动私有 ROS master，使用合成里程计、TF、已配准点云与行人状态。它从伪终端读回 STM32 四字节帧，检查静止、转向、失联、阻挡、恢复，再由模拟使用者按串口偏角转向，直至进入目标半径。测试不启动任何传感器或真实串口。
 
-**planner 3 的实机控制链尚未接通。** 当前 `L1_controller_v2` 只为 planner 1、2 订阅路径，未订阅 planner 3 的局部控制路径或 STOP 建议；非 Gazebo 的 planner 3 仍包含仿真式状态推进。`/mpc/path` 是累积轨迹，`/mpc/best_traj` 是可视化 Marker，均不是已经接入 L1 的滚动控制路径。
+已有外部数据源时，可单独启动无串口预览
 
-实机闭环仍需完成真实位姿重锚定、规划输出与串口控制的对接，以及停步响应验证。
+```bash
+roslaunch plan_manage kin_replan.launch planner:=3 start_sensors:=false use_pedestrians:=true
+```
+
+- 输入为 `/Odometry`、`/cloud_registered` 和世界坐标下的目标 `/move_base_simple/goal`。点云须已配准到与 world 重合的坐标系。定位按消息时间组合 world 到里程计参考系、里程计位姿、子坐标系到 cane_base 的安装变换。当前实机配置将 camera_init 与 world 对齐、body 与 cane_base 重合。需要在台架核实外参以及用杖体位姿近似人体位置的误差。
+- 默认 `start_sensors:=true` 启动 RealSense、Livox 和 Faster-LIO，需另装 `realsense2_camera`、`livox_ros_driver2`、`faster_lio`。行人检测源另启，`use_pedestrians:=true` 时必须持续发布 `/onboard_detector/dynamic_obstacles_info`，无人时也要发布有效空帧。关闭时不做行人预测。
+- 规划器以 10 Hz 定时运行，每轮从最新实测位姿、零初速度和固定的名义起始支撑侧重新推演，不估计真实脚相，不沿预测结果移动定位起点，也不沿用假定已迈一步的控制序列。可通过 `user_step_length`、`user_step_width`、`support_duration` 设置 LFPC 纵向偏移、横向偏移和名义支撑时长，默认 0.40 m、0.10 m、0.35 s。实测轨迹不记录虚拟落脚点。
+- `/cane/measured_pose` 为 world 下实测位姿。每轮通过检查后，`/cane/heading_cue`（PoseArray）用一个位姿记录预测起点和首步目标航向，空数组撤销引导。桥以约 20 Hz 计算目标航向与当前航向的最短角差，取反、限幅至 ±45° 并截断为整数，在 `/cane/angle_deg` 发布。仅显式设置 `heading_port` 才打开 115200 串口并发送 `43 01` 加大端有符号 16 位角度。
+- 定位或已更新距离场的点云过期（0.5 s）、启用的行人观测失效、无可行规划或到达时撤销引导。桥另按 ROS 时间和单调时钟检查定位（0.5 s）与指令（0.3 s）。撤销时 `/cane/hold=true` 并发零偏差。有效直行同样可能是零偏差。
+
+**台架边界** 目前只验证上位机。零偏差不能代替提示使用者停步或电机急停。上位机断电、进程崩溃或拔线时无法保证送出零帧。载人联调前需验证固件失联保护、角度方向、独立停步提示及实际传感器时序。
 
 ## Planner 3 参数
 
