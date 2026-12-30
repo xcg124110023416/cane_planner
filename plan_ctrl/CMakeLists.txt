@@ -74,3 +74,6 @@ target_link_libraries(L1_controller_v2 plan_ctrl_lib ${catkin_LIBRARIES})
 add_executable(controller_xcg src/controller_xcg.cpp)
 target_link_libraries(controller_xcg ${catkin_LIBRARIES})
 # add_dependencies(controller_xcg hypha_racecar_generate_messages_cpp)
+
+catkin_install_python(PROGRAMS script/heading_bridge.py
+  DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})

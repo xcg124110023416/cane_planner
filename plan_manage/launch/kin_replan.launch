@@ -15,6 +15,12 @@
     <arg name="pedestrian_social_radius" default="0.4"/>
 
     <arg name="planner" default="2"/>
+    <!-- External publishers (bench replay) can supply the same ROS inputs. -->
+    <arg name="start_sensors" default="true"/>
+    <arg name="heading_port" default=""/>
+    <arg name="user_step_length" default="0.40"/>
+    <arg name="user_step_width" default="0.10"/>
+    <arg name="support_duration" default="0.35"/>
     <!-- Enable only with an actual detector source; missing data fails closed. -->
     <arg name="use_pedestrians" default="false"/>
     <!-- Planner 3: soft preference only; 1x penalty over 0.8 m additional clearance. -->
@@ -27,8 +33,8 @@
     <arg name="convex_corridor_local_radius" default="1.5"/>
     <arg name="convex_corridor_max_segment_length" default="1.0"/>
 
-    <include file="$(find realsense2_camera)/launch/rs_rgbd.launch"/>
-    <include file="$(find plan_manage)/launch/include/fasterlio.launch"/>
+    <include if="$(arg start_sensors)" file="$(find realsense2_camera)/launch/rs_rgbd.launch"/>
+    <include if="$(arg start_sensors)" file="$(find plan_manage)/launch/include/fasterlio.launch"/>
     <!-- kindynameic alogoritm -->
     <include file="$(find plan_manage)/launch/include/algorithm.launch">
         <!-- choose planner A*:1 kin:2 -->
@@ -50,6 +56,17 @@
         <arg name="use_pedestrians" value="$(arg use_pedestrians)"/>
         <arg name="astar_w_clearance" value="$(arg astar_w_clearance)"/>
         <arg name="astar_clearance_sigma" value="$(arg astar_clearance_sigma)"/>
+        <arg name="user_step_length" value="$(arg user_step_length)"/>
+        <arg name="user_step_width" value="$(arg user_step_width)"/>
+        <arg name="support_duration" value="$(arg support_duration)"/>
+        <arg name="astar_sando_heatmap" value="$(eval arg('planner') == 3)"/>
+        <arg name="astar_sando_time_attenuation_enable" value="$(eval arg('planner') == 3)"/>
+        <arg name="astar_sando_pedestrian_heat_weight" value="4.0"/>
+        <arg name="mpc_timed_corridor_enable" value="$(eval arg('planner') == 3)"/>
+        <arg name="mpc_timed_goal_section_enable" value="$(eval arg('planner') == 3)"/>
+        <arg name="mpc_unified_corridor_penalty_enable" value="$(eval arg('planner') == 3)"/>
+        <arg name="mpc_temperature" value="$(eval 0.8 if arg('planner') == 3 else 0.4)"/>
+        <arg name="mpc_lookahead_dist" value="$(eval 1.2 if arg('planner') == 3 else 3.0)"/>
         <!-- odom -->
         <arg name="odometry_world" value = "$(arg odometry_topic)"/>
         <!-- using depth and odom -->
@@ -70,8 +87,12 @@
         <arg name="map_size_y" value="50.0"/>
         <arg name="map_size_z" value="4.0"/>
     </include>
+    <node if="$(eval arg('planner') == 3)" pkg="plan_ctrl" type="heading_bridge.py"
+          name="heading_bridge" output="screen" required="true">
+        <param name="port" type="str" value="$(arg heading_port)"/>
+    </node>
     <!-- L1 controller -->
-    <node pkg="plan_ctrl" type="L1_controller_v2" respawn="false" name="L1_controller_v2" output="screen">
+    <node unless="$(eval arg('planner') == 3)" pkg="plan_ctrl" type="L1_controller_v2" respawn="false" name="L1_controller_v2" output="screen">
         <!-- <node pkg="plan_ctrl" type="L1_controller_v2" respawn="false" name="L1_controller_v2">        -->
         <param name="Vcmd" value="0.5" />
         <param name="baseSpeed" value="100"/>

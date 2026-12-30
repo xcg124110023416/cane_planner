@@ -28,6 +28,9 @@
   <build_depend>message_generation</build_depend>
   <build_export_depend>message_runtime</build_export_depend>
   <exec_depend>message_runtime</exec_depend>
+  <exec_depend>plan_ctrl</exec_depend>
+  <test_depend>tf2_ros</test_depend>
+  <test_depend>nav_msgs</test_depend>
   <exec_depend>rospy</exec_depend>
   <exec_depend>rosgraph_msgs</exec_depend>
   <exec_depend>python3-numpy</exec_depend>

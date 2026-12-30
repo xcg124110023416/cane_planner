@@ -55,6 +55,7 @@
     <arg name="map_size_y"/>
     <arg name="map_size_z"/>
     <arg name="kin_horizon"/>
+    <arg name="support_duration" default="0.35"/>
     <arg name="user_step_length" default="0.40"/>
     <arg name="user_step_width" default="0.10"/>
     <arg name="wpg_match_gait" default="false"/>
@@ -325,7 +326,7 @@
         <param name="Collision/static_map_frame" value="world"/>
         <!-- lfpc set -->
         <param name="lfpc/delta_t" value="0.07"/>
-        <param name="lfpc/t_sup" value="0.35"/>
+        <param name="lfpc/t_sup" value="$(arg support_duration)" type="double"/>
         <!-- mpc controller set -->
         <!-- Display real final-iteration MPPI sample paths, uniformly selected (cap: 50).
              Cyan: finite cost; orange: rejected, possibly a truncated rollout. -->
