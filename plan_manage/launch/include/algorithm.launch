@@ -113,6 +113,7 @@
     <arg name="kinastar_dynamic_risk_enable" default="false"/>
     <arg name="kinastar_current_pedestrian_occupancy_enable" default="true"/>
     <arg name="kinastar_pedestrian_prediction_enable" default="false"/>
+    <arg name="kinastar_human_cane_footprint_enable" default="false"/>
     <arg name="kinastar_pedestrian_prediction_horizon" default="2.8"/>
     <arg name="kinastar_pedestrian_max_age" default="0.5"/>
     <arg name="kinastar_current_pedestrian_margin" default="0.03"/>
@@ -268,6 +269,7 @@
         <param name="kinastar/dynamic_risk_enable" value="$(arg kinastar_dynamic_risk_enable)" type="bool"/>
         <param name="kinastar/current_pedestrian_occupancy_enable" value="$(arg kinastar_current_pedestrian_occupancy_enable)" type="bool"/>
         <param name="kinastar/pedestrian_prediction_enable" value="$(arg kinastar_pedestrian_prediction_enable)" type="bool"/>
+        <param name="kinastar/human_cane_footprint_enable" value="$(arg kinastar_human_cane_footprint_enable)" type="bool"/>
         <param name="kinastar/pedestrian_prediction_horizon" value="$(arg kinastar_pedestrian_prediction_horizon)" type="double"/>
         <param name="kinastar/pedestrian_max_age" value="$(arg kinastar_pedestrian_max_age)" type="double"/>
         <param name="kinastar/current_pedestrian_margin" value="$(arg kinastar_current_pedestrian_margin)" type="double"/>

@@ -1081,4 +1081,278 @@ bool CollisionDetection::isTraversable(double x, double y) {
                 }
     }
 
+    CollisionDetection::ConvexFootprint2D CollisionDetection::makeConvexFootprint2D(
+        const std::vector<Eigen::Vector2d> &rel_poly)
+    {
+        ConvexFootprint2D fp;
+        if (rel_poly.size() < 3)
+            return fp;
+        Eigen::Vector2d lo(std::numeric_limits<double>::infinity(),
+                           std::numeric_limits<double>::infinity());
+        Eigen::Vector2d hi(-std::numeric_limits<double>::infinity(),
+                           -std::numeric_limits<double>::infinity());
+        double max_r2 = 0.0;
+        for (const auto &v : rel_poly)
+        {
+            if (!v.allFinite())
+                return ConvexFootprint2D{};
+            lo = lo.cwiseMin(v);
+            hi = hi.cwiseMax(v);
+            max_r2 = std::max(max_r2, v.squaredNorm());
+        }
+        fp.min_rel = lo;
+        fp.max_rel = hi;
+        fp.max_radius = std::sqrt(max_r2);
+        fp.axes.reserve(rel_poly.size());
+        for (size_t i = 0; i < rel_poly.size(); ++i)
+        {
+            const Eigen::Vector2d edge = rel_poly[(i + 1) % rel_poly.size()] - rel_poly[i];
+            const double len = edge.norm();
+            if (len < 1e-9)
+                continue;
+            const Eigen::Vector2d n(-edge.y() / len, edge.x() / len);
+            double pmin = std::numeric_limits<double>::infinity();
+            double pmax = -pmin;
+            for (const auto &v : rel_poly)
+            {
+                const double proj = n.dot(v);
+                pmin = std::min(pmin, proj);
+                pmax = std::max(pmax, proj);
+            }
+            fp.axes.push_back({n, pmin, pmax});
+        }
+        return fp;
+    }
+
+    bool CollisionDetection::ConvexFootprint2D::intersectsAABB(
+        const Eigen::Vector2d &com,
+        const Eigen::Vector2d &box_center,
+        const Eigen::Vector2d &box_half) const
+    {
+        constexpr double kEps = 1e-9;
+        // Exact axis-aligned separating axes (world X and Y).
+        if (com.x() + max_rel.x() < box_center.x() - box_half.x() - kEps ||
+            com.x() + min_rel.x() > box_center.x() + box_half.x() + kEps ||
+            com.y() + max_rel.y() < box_center.y() - box_half.y() - kEps ||
+            com.y() + min_rel.y() > box_center.y() + box_half.y() + kEps)
+        {
+            return false;
+        }
+        // Complete SAT over convex polygon edge normals.
+        for (const auto &ax : axes)
+        {
+            const double c_proj = ax.normal.dot(com);
+            const double b_proj = ax.normal.dot(box_center);
+            const double b_ext = std::abs(ax.normal.x()) * box_half.x() +
+                                 std::abs(ax.normal.y()) * box_half.y();
+            if (c_proj + ax.max_proj < b_proj - b_ext - kEps ||
+                c_proj + ax.min_proj > b_proj + b_ext + kEps)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void CollisionDetection::ensureLocalRaw2DCache() const
+    {
+        if (!sdf_map_ || static_global_esdf_ready_ || static_global_map_ready_)
+            return;
+        auto lock = sdf_map_->lockDistanceMap();
+        const uint64_t rev = sdf_map_->distanceRevision();
+        if (raw_2d_cache_gen_ == map_generation_ && raw_2d_cache_rev_ == rev && !raw_2d_occ_.empty())
+            return;
+
+        Eigen::Vector3d ori, sz;
+        sdf_map_->getRegion(ori, sz);
+        const double res = sdf_map_->getResolution();
+        const int nx = std::max(1, static_cast<int>(std::ceil(sz.x() / res)));
+        const int ny = std::max(1, static_cast<int>(std::ceil(sz.y() / res)));
+        const double foot_z = slice_height_ - 0.8;
+        const double head_z = slice_height_ + 0.8;
+        Eigen::Vector3i id_lo, id_hi;
+        sdf_map_->posToIndex(Eigen::Vector3d(ori.x(), ori.y(), foot_z), id_lo);
+        sdf_map_->posToIndex(Eigen::Vector3d(ori.x(), ori.y(), head_z), id_hi);
+        sdf_map_->boundIndex(id_lo);
+        sdf_map_->boundIndex(id_hi);
+        const int iz0 = id_lo.z();
+        const int iz1 = id_hi.z();
+
+        raw_2d_nx_ = nx;
+        raw_2d_ny_ = ny;
+        raw_2d_res_ = res;
+        raw_2d_inv_res_ = 1.0 / res;
+        raw_2d_origin_ = ori.head<2>();
+        raw_2d_occ_.assign(static_cast<size_t>(nx) * static_cast<size_t>(ny), 0);
+
+        for (int ix = 0; ix < nx; ++ix)
+        {
+            const size_t row = static_cast<size_t>(ix) * static_cast<size_t>(ny);
+            for (int iy = 0; iy < ny; ++iy)
+            {
+                for (int iz = iz0; iz <= iz1; ++iz)
+                {
+                    const Eigen::Vector3i id(ix, iy, iz);
+                    if (sdf_map_->getInflateOccupancy(id) == 1 &&
+                        sdf_map_->getOccupancy(id) == fast_planner::SDFMap::OCCUPIED)
+                    {
+                        raw_2d_occ_[row + static_cast<size_t>(iy)] = 1;
+                        break;
+                    }
+                }
+            }
+        }
+        raw_2d_cache_gen_ = map_generation_;
+        raw_2d_cache_rev_ = rev;
+    }
+
+    void CollisionDetection::refreshUninflatedStaticCache() const
+    {
+        ensureLocalRaw2DCache();
+    }
+
+    bool CollisionDetection::isStaticDiskFreeUninflated(const Eigen::Vector2d &center, double radius) const
+    {
+        if (!center.allFinite() || !std::isfinite(radius) || radius < 0.0)
+            return false;
+        if (static_global_esdf_ready_ || static_global_map_ready_)
+            return false; // Conservative fallback to exact polygon check
+        if (!sdf_map_)
+            return false;
+        if (raw_2d_cache_gen_ != map_generation_ || raw_2d_occ_.empty())
+            ensureLocalRaw2DCache();
+
+        const Eigen::Vector2d lo = center - Eigen::Vector2d::Constant(radius);
+        const Eigen::Vector2d hi = center + Eigen::Vector2d::Constant(radius);
+        const Eigen::Vector2d upper = raw_2d_origin_ + raw_2d_res_ * Eigen::Vector2d(raw_2d_nx_, raw_2d_ny_);
+        if (lo.x() <= raw_2d_origin_.x() + 1e-4 || lo.y() <= raw_2d_origin_.y() + 1e-4 ||
+            hi.x() >= upper.x() - 1e-4 || hi.y() >= upper.y() - 1e-4)
+        {
+            return false;
+        }
+        const int ix0 = std::max(0, static_cast<int>(std::floor((lo.x() - raw_2d_origin_.x()) * raw_2d_inv_res_)));
+        const int iy0 = std::max(0, static_cast<int>(std::floor((lo.y() - raw_2d_origin_.y()) * raw_2d_inv_res_)));
+        const int ix1 = std::min(raw_2d_nx_ - 1, static_cast<int>(std::floor((hi.x() - raw_2d_origin_.x()) * raw_2d_inv_res_)));
+        const int iy1 = std::min(raw_2d_ny_ - 1, static_cast<int>(std::floor((hi.y() - raw_2d_origin_.y()) * raw_2d_inv_res_)));
+        for (int ix = ix0; ix <= ix1; ++ix)
+        {
+            const size_t row = static_cast<size_t>(ix) * static_cast<size_t>(raw_2d_ny_);
+            for (int iy = iy0; iy <= iy1; ++iy)
+            {
+                if (raw_2d_occ_[row + static_cast<size_t>(iy)])
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    bool CollisionDetection::isStaticFootprintFreeUninflated(
+        const Eigen::Vector2d &com,
+        const ConvexFootprint2D &footprint) const
+    {
+        if (!com.allFinite() || !footprint.valid())
+            return false;
+        const Eigen::Vector2d lo = com + footprint.min_rel;
+        const Eigen::Vector2d hi = com + footprint.max_rel;
+
+        if (static_global_esdf_ready_)
+        {
+            const double res = global_esdf_resolution_;
+            const Eigen::Vector2d half(0.5 * res, 0.5 * res);
+            const Eigen::Vector2d origin = global_esdf_origin_.head<2>();
+            const Eigen::Vector2d upper = origin + res * global_esdf_size_.head<2>().cast<double>();
+            if (lo.x() < origin.x() || lo.y() < origin.y() || hi.x() > upper.x() || hi.y() > upper.y())
+                return false;
+            const int ix0 = std::max(0, static_cast<int>(std::floor((lo.x() - origin.x()) * global_esdf_inv_resolution_)));
+            const int iy0 = std::max(0, static_cast<int>(std::floor((lo.y() - origin.y()) * global_esdf_inv_resolution_)));
+            const int ix1 = std::min(global_esdf_size_(0) - 1, static_cast<int>(std::floor((hi.x() - origin.x()) * global_esdf_inv_resolution_)));
+            const int iy1 = std::min(global_esdf_size_(1) - 1, static_cast<int>(std::floor((hi.y() - origin.y()) * global_esdf_inv_resolution_)));
+            const int iz0 = std::max(0, static_cast<int>(std::floor((global_esdf_query_min_height_ - global_esdf_origin_(2)) * global_esdf_inv_resolution_)));
+            const int iz1 = std::min(global_esdf_size_(2) - 1, static_cast<int>(std::floor((global_esdf_query_max_height_ - global_esdf_origin_(2)) * global_esdf_inv_resolution_)));
+            for (int ix = ix0; ix <= ix1; ++ix)
+            {
+                const double cx = origin.x() + (ix + 0.5) * res;
+                for (int iy = iy0; iy <= iy1; ++iy)
+                {
+                    bool occ = false;
+                    for (int iz = iz0; iz <= iz1; ++iz)
+                    {
+                        if (global_esdf_occupied_[globalToAddress(Eigen::Vector3i(ix, iy, iz))])
+                        {
+                            occ = true;
+                            break;
+                        }
+                    }
+                    if (!occ)
+                        continue;
+                    const double cy = origin.y() + (iy + 0.5) * res;
+                    if (footprint.intersectsAABB(com, Eigen::Vector2d(cx, cy), half))
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        if (static_global_map_ready_)
+        {
+            const double res = static_map_resolution_;
+            const Eigen::Vector2d half(0.5 * res, 0.5 * res);
+            const Eigen::Vector2d upper = static_origin_ + res * static_size_.cast<double>();
+            if (lo.x() < static_origin_.x() || lo.y() < static_origin_.y() || hi.x() > upper.x() || hi.y() > upper.y())
+                return false;
+            const int ix0 = std::max(0, static_cast<int>(std::floor((lo.x() - static_origin_.x()) * static_map_inv_resolution_)));
+            const int iy0 = std::max(0, static_cast<int>(std::floor((lo.y() - static_origin_.y()) * static_map_inv_resolution_)));
+            const int ix1 = std::min(static_size_(0) - 1, static_cast<int>(std::floor((hi.x() - static_origin_.x()) * static_map_inv_resolution_)));
+            const int iy1 = std::min(static_size_(1) - 1, static_cast<int>(std::floor((hi.y() - static_origin_.y()) * static_map_inv_resolution_)));
+            for (int ix = ix0; ix <= ix1; ++ix)
+            {
+                const double cx = static_origin_.x() + (ix + 0.5) * res;
+                for (int iy = iy0; iy <= iy1; ++iy)
+                {
+                    const int adr = staticToAddress(Eigen::Vector2i(ix, iy));
+                    const bool blocked = static_occupied_[adr] || (static_require_known_region_ && !static_known_inflated_[adr]);
+                    if (!blocked)
+                        continue;
+                    const double cy = static_origin_.y() + (iy + 0.5) * res;
+                    if (footprint.intersectsAABB(com, Eigen::Vector2d(cx, cy), half))
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        if (!sdf_map_)
+            return false;
+        if (raw_2d_cache_gen_ != map_generation_ || raw_2d_occ_.empty())
+            ensureLocalRaw2DCache();
+
+        const Eigen::Vector2d upper = raw_2d_origin_ + raw_2d_res_ * Eigen::Vector2d(raw_2d_nx_, raw_2d_ny_);
+        if (lo.x() <= raw_2d_origin_.x() + 1e-4 || lo.y() <= raw_2d_origin_.y() + 1e-4 ||
+            hi.x() >= upper.x() - 1e-4 || hi.y() >= upper.y() - 1e-4)
+        {
+            return false;
+        }
+
+        const int ix0 = std::max(0, static_cast<int>(std::floor((lo.x() - raw_2d_origin_.x()) * raw_2d_inv_res_)));
+        const int iy0 = std::max(0, static_cast<int>(std::floor((lo.y() - raw_2d_origin_.y()) * raw_2d_inv_res_)));
+        const int ix1 = std::min(raw_2d_nx_ - 1, static_cast<int>(std::floor((hi.x() - raw_2d_origin_.x()) * raw_2d_inv_res_)));
+        const int iy1 = std::min(raw_2d_ny_ - 1, static_cast<int>(std::floor((hi.y() - raw_2d_origin_.y()) * raw_2d_inv_res_)));
+        const Eigen::Vector2d half(0.5 * raw_2d_res_, 0.5 * raw_2d_res_);
+
+        for (int ix = ix0; ix <= ix1; ++ix)
+        {
+            const size_t row = static_cast<size_t>(ix) * static_cast<size_t>(raw_2d_ny_);
+            const double cx = raw_2d_origin_.x() + (ix + 0.5) * raw_2d_res_;
+            for (int iy = iy0; iy <= iy1; ++iy)
+            {
+                if (!raw_2d_occ_[row + static_cast<size_t>(iy)])
+                    continue;
+                const double cy = raw_2d_origin_.y() + (iy + 0.5) * raw_2d_res_;
+                if (footprint.intersectsAABB(com, Eigen::Vector2d(cx, cy), half))
+                    return false;
+            }
+        }
+        return true;
+    }
+
 } // namespace cane_planner

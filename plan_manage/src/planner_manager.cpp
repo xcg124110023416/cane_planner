@@ -3403,6 +3403,16 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                       << " iters=" << kin_finder_->getLastIterNum()
                       << " obs_age_ms=" << (obs_age_sec * 1000.0)
                       << " obs_valid=" << (obs_valid ? 1 : 0) << std::endl;
+            if (kin_finder_->humanCaneFootprintEnabled())
+            {
+                std::cout << "[Kin-Astar-4D] call=" << num
+                          << " close_hits=" << kin_finder_->getLast4DCloseHits()
+                          << " close_yaw15=" << kin_finder_->getLast4DCloseYaw15()
+                          << " close_yaw30=" << kin_finder_->getLast4DCloseYaw30()
+                          << " open_hits=" << kin_finder_->getLast4DOpenHits()
+                          << " open_yaw15=" << kin_finder_->getLast4DOpenYaw15()
+                          << " open_yaw30=" << kin_finder_->getLast4DOpenYaw30() << std::endl;
+            }
             ROS_WARN("[Planner Manager]: Kinodynamic A* failed to find a path!");
             fail_stop_kin();
             return false;
@@ -3517,6 +3527,16 @@ std::vector<Eigen::Vector2d> buildHumanCaneFootprintWorld(
                   << " iters=" << kin_finder_->getLastIterNum()
                   << " obs_age_ms=" << (obs_age_sec * 1000.0)
                   << " obs_valid=" << (obs_valid ? 1 : 0) << std::endl;
+        if (kin_finder_->humanCaneFootprintEnabled())
+        {
+            std::cout << "[Kin-Astar-4D] call=" << num
+                      << " close_hits=" << kin_finder_->getLast4DCloseHits()
+                      << " close_yaw15=" << kin_finder_->getLast4DCloseYaw15()
+                      << " close_yaw30=" << kin_finder_->getLast4DCloseYaw30()
+                      << " open_hits=" << kin_finder_->getLast4DOpenHits()
+                      << " open_yaw15=" << kin_finder_->getLast4DOpenYaw15()
+                      << " open_yaw30=" << kin_finder_->getLast4DOpenYaw30() << std::endl;
+        }
         if (plan_success)
         {
             std::cout << "kin：" << num << "，usedtime：" <<(time_2 - time_1).toSec() << endl;

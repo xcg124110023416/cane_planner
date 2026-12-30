@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <path_searching/kinodynamic_astar.h>
@@ -13,6 +14,24 @@ public:
     {
         m.clearAndInflateLocalMap();
         m.updateESDF3d();
+    }
+
+    static void setRawOccupiedBox(SDFMap& m,
+                                  const Eigen::Vector3d& lo,
+                                  const Eigen::Vector3d& hi)
+    {
+        Eigen::Vector3i id0, id1;
+        m.posToIndex(lo, id0);
+        m.posToIndex(hi, id1);
+        m.boundIndex(id0);
+        m.boundIndex(id1);
+        for (int x = id0.x(); x <= id1.x(); ++x)
+            for (int y = id0.y(); y <= id1.y(); ++y)
+                for (int z = id0.z(); z <= id1.z(); ++z)
+                    m.md_->occupancy_buffer_[m.toAddress(x, y, z)] = m.mp_->clamp_max_log_;
+        m.md_->local_bound_min_ = Eigen::Vector3i::Zero();
+        m.md_->local_bound_max_ = m.mp_->map_voxel_num_ - Eigen::Vector3i::Ones();
+        update(m);
     }
 };
 } // namespace fast_planner
@@ -51,6 +70,7 @@ public:
         nh.setParam("sdf_map/max_ray_length", 5.0);
         nh.setParam("sdf_map/input_min_height", 0.15);
         nh.setParam("sdf_map/input_max_height", 2.6);
+        nh.setParam("sdf_map/virtual_ceil_height", 3.2);
         nh.setParam("sdf_map/obstacles_inflation", 0.2);
         nh.setParam("map_ros/is_simulation", false);
         nh.setParam("map_ros/skip_pixel", 2);
@@ -76,7 +96,8 @@ public:
         const LFPC::Ptr& lfpc,
         bool prediction_enable,
         double pred_horizon = 2.8,
-        double max_age = 0.5)
+        double max_age = 0.5,
+        bool human_cane_enable = false)
     {
         nh.setParam("kinastar/lambda_heu", 0.2);
         nh.setParam("kinastar/resolution_astar", 0.1);
@@ -94,10 +115,14 @@ public:
         nh.setParam("kinastar/dynamic_risk_enable", false);
         nh.setParam("kinastar/current_pedestrian_occupancy_enable", true);
         nh.setParam("kinastar/pedestrian_prediction_enable", prediction_enable);
+        nh.setParam("kinastar/human_cane_footprint_enable", human_cane_enable);
         nh.setParam("kinastar/pedestrian_prediction_horizon", pred_horizon);
         nh.setParam("kinastar/pedestrian_max_age", max_age);
         nh.setParam("kinastar/current_pedestrian_margin", 0.03);
         nh.setParam("kinastar/robot_radius", 0.25);
+        nh.setParam("human_cane/body_radius", 0.25);
+        nh.setParam("human_cane/cane_length", 0.65);
+        nh.setParam("human_cane/front_radius", 0.12);
         nh.setParam("manager/global_wp_arrival_radius", 0.25);
         nh.setParam("kinastar/ts_sample", 0.5);
 
@@ -107,6 +132,22 @@ public:
         p->setModel(lfpc);
         p->init();
         return p;
+    }
+
+    static bool checkStepFootprint(const KinodynamicAstar& p,
+                                   const Eigen::Vector2d& start_com,
+                                   double yaw_prev,
+                                   double delta_yaw,
+                                   const std::vector<Eigen::Vector3d>& com_path,
+                                   const std::vector<double>& step_times,
+                                   const Eigen::Vector2d& end_com,
+                                   double step_dur,
+                                   double step_start_dt,
+                                   bool check_static,
+                                   bool use_pred)
+    {
+        return p.checkStepFootprintSafety(start_com, yaw_prev, delta_yaw, com_path, step_times,
+                                          end_com, step_dur, step_start_dt, check_static, use_pred, false);
     }
 
     static int timeIndex(const KinodynamicAstar& p, double t)
@@ -421,6 +462,228 @@ TEST_F(KinodynamicAstarPredictionTest, LatencyCompensationAndPostSearchValidatio
         const bool took_colliding_straight = (ctrl.size() == 1 && std::abs(ctrl[0].z()) < 1e-6);
         EXPECT_FALSE(took_colliding_straight);
     }
+}
+
+// 9. WPG-P-H: body circle is free, but forward-extended cane tip collides with pedestrian.
+TEST_F(KinodynamicAstarPredictionTest, WpgPhBodyFreeTipCollides)
+{
+    auto planner = KinodynamicAstarTestAccess::makePlanner(*nh_, col_, lfpc_, true, 2.8, 0.5, true);
+    // Robot at (0, 0), yaw = 0 -> cane tip at (0.65, 0) with radius+margin = 0.15 m.
+    // Pedestrian 0.5x0.5 box at (1.00, 0.0) spans x in [0.75, 1.25]:
+    // - Body circle (r=0.28) reaches x=0.28 -> clearly free!
+    // - Cane tip (center 0.65, r=0.15) reaches x=0.80 -> collides!
+    planner->setDynamicObstacles(
+        {Eigen::Vector3d(1.00, 0.0, 0.0)},
+        {Eigen::Vector3d(0.0, 0.0, 0.0)},
+        {Eigen::Vector3d(0.5, 0.5, 1.7)});
+    EXPECT_TRUE(planner->predictedPedestrianFree(Eigen::Vector2d(0.0, 0.0), 0.0));
+    EXPECT_FALSE(planner->predictedPedestrianFootprintFree(Eigen::Vector2d(0.0, 0.0), 0.0, 0.0));
+    // Rotating 90 deg left points cane to (0, 0.65) -> completely clear!
+    EXPECT_TRUE(planner->predictedPedestrianFootprintFree(Eigen::Vector2d(0.0, 0.0), M_PI / 2.0, 0.0));
+}
+
+// 10. WPG-P-H: both body disk and tip disk are free, ONLY the connecting joint hull middle collides.
+TEST_F(KinodynamicAstarPredictionTest, WpgPhBodyAndTipFreeJointMiddleCollides)
+{
+    auto planner = KinodynamicAstarTestAccess::makePlanner(*nh_, col_, lfpc_, true, 2.8, 0.5, true);
+    // Robot at (0, 0), yaw = 0. Body center=(0,0) r=0.28; tip center=(0.65,0) r=0.15.
+    // Small obstacle box (0.08 x 0.08, half=0.04) at (0.38, 0.21):
+    // - Distance to body center (0,0): hypot(0.34, 0.17) = 0.380 > 0.303 (body octagon max) -> body free!
+    // - Distance to tip center (0.65,0): hypot(0.23, 0.17) = 0.286 > 0.162 (tip octagon max) -> tip free!
+    // - Joint hull tangent from body (y~0.28 at x=0) to tip (y~0.15 at x=0.65) has y~0.204 at x=0.38,
+    //   and box bottom edge is y=0.17 -> intersects joint middle hull!
+    planner->setDynamicObstacles(
+        {Eigen::Vector3d(0.38, 0.21, 0.0)},
+        {Eigen::Vector3d(0.0, 0.0, 0.0)},
+        {Eigen::Vector3d(0.08, 0.08, 1.7)});
+    // Verify both body disk and tip disk individually are outside the box:
+    const Eigen::Vector2d box_c(0.38, 0.21), box_h(0.04, 0.04);
+    const double body_d = ((Eigen::Vector2d(0.0, 0.0) - box_c).cwiseAbs() - box_h).cwiseMax(0.0).norm();
+    const double tip_d = ((Eigen::Vector2d(0.65, 0.0) - box_c).cwiseAbs() - box_h).cwiseMax(0.0).norm();
+    EXPECT_GT(body_d, 0.28 / std::cos(M_PI / 8.0));
+    EXPECT_GT(tip_d, 0.15 / std::cos(M_PI / 8.0));
+    EXPECT_FALSE(planner->predictedPedestrianFootprintFree(Eigen::Vector2d(0.0, 0.0), 0.0, 0.0));
+}
+
+// 11. WPG-P-H: start and end yaw poses are collision-free, but turning sweep hits pedestrian.
+TEST_F(KinodynamicAstarPredictionTest, WpgPhTurnSweepCollisionDetected)
+{
+    auto planner = KinodynamicAstarTestAccess::makePlanner(*nh_, col_, lfpc_, true, 2.8, 0.5, true);
+    // Robot at (0, 0) turns from yaw = 0 to yaw = +0.7 rad (~40.1 deg).
+    // Place compact obstacle at mid-arc angle 0.35 rad, distance 0.72 m: (0.676, 0.247), size 0.10 x 0.10.
+    // Check that yaw=0 and yaw=0.7 are both free, while mid-arc yaw=0.35 collides!
+    const double mid_ang = 0.35;
+    const Eigen::Vector2d obs_pt(0.72 * std::cos(mid_ang), 0.72 * std::sin(mid_ang));
+    planner->setDynamicObstacles(
+        {Eigen::Vector3d(obs_pt.x(), obs_pt.y(), 0.0)},
+        {Eigen::Vector3d(0.0, 0.0, 0.0)},
+        {Eigen::Vector3d(0.10, 0.10, 1.7)});
+    planner->setDynamicObstacleTiming(0.0, true, true);
+
+    EXPECT_TRUE(planner->predictedPedestrianFootprintFree(Eigen::Vector2d(0.0, 0.0), 0.0, 0.0));
+    EXPECT_TRUE(planner->predictedPedestrianFootprintFree(Eigen::Vector2d(0.0, 0.0), 0.7, 0.0));
+    EXPECT_FALSE(planner->predictedPedestrianFootprintFree(Eigen::Vector2d(0.0, 0.0), mid_ang, 0.0));
+
+    // Boundary turn sweep from yaw=0 by +0.7 MUST be rejected even with empty/clear post-turn path.
+    const std::vector<Eigen::Vector3d> clear_path{Eigen::Vector3d(0.0, 0.0, 0.0)};
+    const std::vector<double> times{0.35};
+    EXPECT_FALSE(KinodynamicAstarTestAccess::checkStepFootprint(
+        *planner, Eigen::Vector2d(0.0, 0.0), 0.0, 0.7, clear_path, times,
+        Eigen::Vector2d(0.0, 0.0), 0.35, 0.0, false, true));
+    // Turning the opposite way (-0.7 rad) stays completely clear!
+    EXPECT_TRUE(KinodynamicAstarTestAccess::checkStepFootprint(
+        *planner, Eigen::Vector2d(0.0, 0.0), 0.0, -0.7, clear_path, times,
+        Eigen::Vector2d(0.0, 0.0), 0.35, 0.0, false, true));
+}
+
+// 12. WPG-P-H: same spatial pose at different times produces different pedestrian collision outcomes.
+TEST_F(KinodynamicAstarPredictionTest, WpgPhSameLocationDifferentTimes)
+{
+    auto planner = KinodynamicAstarTestAccess::makePlanner(*nh_, col_, lfpc_, true, 2.8, 0.5, true);
+    // Pedestrian crosses cane tip (0.65, 0.0) at t = 1.0 s with vy = +1.2 m/s.
+    planner->setDynamicObstacles(
+        {Eigen::Vector3d(0.85, -1.2, 0.0)},
+        {Eigen::Vector3d(0.0, 1.2, 0.0)},
+        {Eigen::Vector3d(0.5, 0.5, 1.7)});
+    const Eigen::Vector2d com(0.0, 0.0);
+    EXPECT_TRUE(planner->predictedPedestrianFootprintFree(com, 0.0, 0.0));
+    EXPECT_FALSE(planner->predictedPedestrianFootprintFree(com, 0.0, 1.0));
+    EXPECT_TRUE(planner->predictedPedestrianFootprintFree(com, 0.0, 2.0));
+    // Beyond 2.8 s prediction horizon, moving pedestrian is not extrapolated.
+    EXPECT_TRUE(planner->predictedPedestrianFootprintFree(Eigen::Vector2d(0.0, 2.6), 0.0, 3.15));
+}
+
+// 13. WPG-P-H: static wall vs cane tip collision AND no double inflation against inflated SDFMap.
+TEST_F(KinodynamicAstarPredictionTest, WpgPhStaticWallTipCollisionAndNoDoubleInflation)
+{
+    // Build a raw wall along y in [1.50, 1.60] (matching S4 corridor wall at y=1.55, thickness 0.1 m)
+    // in an SDFMap configured with obstacles_inflation = 0.20 m.
+    fast_planner::SdfProducerTestAccess::setRawOccupiedBox(
+        *col_->sdf_map_, Eigen::Vector3d(-5.0, 1.52, 0.2), Eigen::Vector3d(5.0, 1.58, 1.8));
+    auto planner = KinodynamicAstarTestAccess::makePlanner(*nh_, col_, lfpc_, true, 2.8, 0.5, true);
+
+    // (a) Verify SDFMap inflated wall blocks legacy isTraversable at y=1.35 (within 0.20 m inflation of 1.50),
+    //     while raw wall surface is at y=1.50.
+    EXPECT_FALSE(col_->isTraversable(0.0, 1.35));
+
+    // (b) Robot facing wall (yaw = +pi/2) at y = 0.80: body is 0.70 m from wall (safe for body!),
+    //     but cane tip reaches y = 0.80 + 0.65 + 0.15/cos(pi/8) = 1.612 > 1.50 -> MUST collide!
+    EXPECT_TRUE(col_->isTraversable(0.0, 0.80));
+    EXPECT_FALSE(planner->isStaticFootprintFree(Eigen::Vector2d(0.0, 0.80), M_PI / 2.0));
+    // Same position facing along corridor (yaw = 0): body max y = 0.80 + 0.303 = 1.103 < 1.50 -> SAFE!
+    EXPECT_TRUE(planner->isStaticFootprintFree(Eigen::Vector2d(0.0, 0.80), 0.0));
+
+    // (c) Verify NO double inflation:
+    //     At y = 1.14, yaw = 0: body octagon reaches y = 1.14 + 0.28/cos(pi/8) = 1.443 < 1.50 (raw wall).
+    //     If 0.20 m map inflation were doubly stacked, inflated wall at y=1.30 would falsely reject y=1.14!
+    EXPECT_TRUE(planner->isStaticFootprintFree(Eigen::Vector2d(0.0, 1.14), 0.0));
+    //     At y = 1.24, yaw = 0: body octagon reaches y = 1.543 > 1.50 (hits raw wall) -> MUST reject!
+    EXPECT_FALSE(planner->isStaticFootprintFree(Eigen::Vector2d(0.0, 1.24), 0.0));
+}
+
+// 14. WPG-P-H: post-search execution-epoch re-validation rejects when latest obs causes tip collision.
+TEST_F(KinodynamicAstarPredictionTest, WpgPhPostSearchValidationRejectsTipCollision)
+{
+    auto ref_lfpc = StaticMpcTestAccess::makeLfpc();
+    ref_lfpc->reset(Eigen::Vector3d(0.0, 0.0, 0.0), Eigen::Vector3d(0.0, 0.0, 0.0), RIGHT_LEG, 0);
+    ref_lfpc->SetCtrlParams(Eigen::Vector3d(0.40, 0.10, 0.0));
+    ref_lfpc->updateOneStep();
+    const Eigen::Vector2d step1_end = ref_lfpc->getStepCOMPath().back().head<2>();
+
+    auto planner = KinodynamicAstarTestAccess::makePlanner(*nh_, col_, lfpc_, true, 2.8, 0.5, true);
+    // First search in clear environment -> selects straight first step to step1_end.
+    planner->setDynamicObstacles({}, {}, {});
+    planner->setDynamicObstacleTiming(0.0, true, true, 0.0);
+    planner->reset();
+    ASSERT_TRUE(planner->search(
+        Eigen::Vector3d(0.0, 0.0, 0.0), Eigen::Vector3d(0.0, 0.0, 0.0),
+        Eigen::Vector3d(step1_end.x(), step1_end.y(), 0.0), LEFT_LEG, 0));
+    EXPECT_TRUE(planner->validateFirstStepAtExecution(0.0));
+
+    // Latest fresh observation places pedestrian 0.90 m ahead of step1_end (hits cane tip at +0.65..+0.81,
+    // while body circle at step1_end stays completely free!).
+    planner->setDynamicObstacles(
+        {Eigen::Vector3d(step1_end.x() + 0.90, step1_end.y(), 0.0)},
+        {Eigen::Vector3d(0.0, 0.0, 0.0)},
+        {Eigen::Vector3d(0.5, 0.5, 1.7)});
+    planner->setDynamicObstacleTiming(0.02, true, true, 0.0);
+    EXPECT_TRUE(planner->predictedPedestrianFree(step1_end, 0.37));
+    EXPECT_FALSE(planner->validateFirstStepAtExecution(0.02));
+}
+
+// 15. WPG-P-H: active avoidance during search & safe trajectory passes with reasonable runtime.
+TEST_F(KinodynamicAstarPredictionTest, WpgPhActiveAvoidanceAndPerformance)
+{
+    auto planner = KinodynamicAstarTestAccess::makePlanner(*nh_, col_, lfpc_, true, 2.8, 0.5, true);
+    // Crossing pedestrian ahead on straight line
+    planner->setDynamicObstacles(
+        {Eigen::Vector3d(2.0, -1.0, 0.0)},
+        {Eigen::Vector3d(0.0, 1.0, 0.0)},
+        {Eigen::Vector3d(0.5, 0.5, 1.7)});
+    planner->setDynamicObstacleTiming(0.02, true, true, 0.0);
+
+    planner->reset();
+    const auto t0 = std::chrono::steady_clock::now();
+    ASSERT_TRUE(planner->search(
+        Eigen::Vector3d(0.0, 0.0, 0.0),
+        Eigen::Vector3d(0.0, 0.0, 0.0),
+        Eigen::Vector3d(4.0, 0.0, 0.0), 0, 0));
+    const double ms = std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - t0).count();
+    EXPECT_EQ(planner->getLastSearchStatus(), KinodynamicAstar::STATUS_REACH_END);
+    EXPECT_LT(ms, 500.0);
+
+    // Every sample along returned path must satisfy full human-cane footprint clearance!
+    const auto full_path = planner->getPath();
+    const auto ctrls = planner->getControlSequence();
+    ASSERT_EQ(full_path.size(), ctrls.size() * 5u);
+    double yaw = 0.0;
+    for (size_t s = 0; s < ctrls.size(); ++s)
+    {
+        yaw += ctrls[s].z();
+        for (size_t k = 0; k < 5; ++k)
+        {
+            const double pred_dt = 0.02 + static_cast<double>(s) * 0.35 + static_cast<double>(k + 1) * 0.07;
+            EXPECT_TRUE(planner->predictedPedestrianFootprintFree(full_path[s * 5 + k].head<2>(), yaw, pred_dt))
+                << "Footprint collision at step=" << s << " k=" << k;
+        }
+    }
+}
+
+// 16. Regression: when human_cane_footprint_enable is OFF (default), WPG-P behavior is unchanged.
+TEST_F(KinodynamicAstarPredictionTest, WpgPRegressionWhenFootprintDisabled)
+{
+    auto p_default = KinodynamicAstarTestAccess::makePlanner(*nh_, col_, lfpc_, true, 2.8, 0.5, false);
+    EXPECT_FALSE(p_default->humanCaneFootprintEnabled());
+
+    // Place pedestrian at (1.00, 0.0) so cane tip would collide, but body circle at (0,0) is free.
+    p_default->setDynamicObstacles(
+        {Eigen::Vector3d(2.5, 0.0, 0.0)},
+        {Eigen::Vector3d(-1.0, 0.0, 0.0)},
+        {Eigen::Vector3d(0.5, 0.5, 1.7)});
+    p_default->setDynamicObstacleTiming(0.05, true, true, 0.0);
+    p_default->reset();
+    ASSERT_TRUE(p_default->search(
+        Eigen::Vector3d(0.0, 0.0, 0.0),
+        Eigen::Vector3d(0.0, 0.0, 0.0),
+        Eigen::Vector3d(3.5, 0.0, 0.0), 0, 0));
+    const auto path_off = p_default->getPath();
+    const auto ctrl_off = p_default->getControlSequence();
+    const int nodes_off = p_default->getLastUsedNodeNum();
+    EXPECT_GT(nodes_off, 0);
+    EXPECT_FALSE(ctrl_off.empty());
+    // Re-running with explicit config OFF produces bit-exact results.
+    p_default->setHumanCaneFootprintConfig(false, HumanCaneFootprint::Config{});
+    p_default->reset();
+    ASSERT_TRUE(p_default->search(
+        Eigen::Vector3d(0.0, 0.0, 0.0),
+        Eigen::Vector3d(0.0, 0.0, 0.0),
+        Eigen::Vector3d(3.5, 0.0, 0.0), 0, 0));
+    EXPECT_EQ(nodes_off, p_default->getLastUsedNodeNum());
+    ASSERT_EQ(ctrl_off.size(), p_default->getControlSequence().size());
+    for (size_t i = 0; i < ctrl_off.size(); ++i)
+        EXPECT_TRUE(ctrl_off[i].isApprox(p_default->getControlSequence()[i], 1e-12));
+    ASSERT_EQ(path_off.size(), p_default->getPath().size());
 }
 
 } // namespace cane_planner

@@ -24,6 +24,12 @@ namespace cane_planner
         last_search_status_ = STATUS_NONE;
         last_use_node_num_ = 0;
         last_iter_num_ = 0;
+        last_4d_close_hits_ = 0;
+        last_4d_close_yaw_15_ = 0;
+        last_4d_close_yaw_30_ = 0;
+        last_4d_open_hits_ = 0;
+        last_4d_open_yaw_15_ = 0;
+        last_4d_open_yaw_30_ = 0;
 
         if (pedestrian_prediction_enable_ && !isDynamicObservationValid())
         {
@@ -34,6 +40,11 @@ namespace cane_planner
                               dyn_obs_valid_ ? 1 : 0, dyn_obs_age_sec_, pedestrian_max_age_,
                               dynObstaclesPos_.size(), dynObstaclesVel_.size(), dynObstaclesSize_.size());
             return false;
+        }
+
+        if (human_cane_footprint_enable_ && collision_)
+        {
+            collision_->refreshUninflatedStaticCache();
         }
 
         auto push_root = [&](char prev_support_leg) {
@@ -199,95 +210,109 @@ namespace cane_planner
                                          : expanded_nodes_.find(pro_id);
                 if (pro_node != NULL && pro_node->kdnode_state == IN_CLOSE_SET)
                 {
+                    if (pedestrian_prediction_enable_)
+                    {
+                        const double cand_yaw = lfpc_model_->getNextIterState()(2);
+                        const double yaw_diff = std::abs(std::remainder(cand_yaw - pro_node->iter_state(2), 2.0 * M_PI));
+                        ++last_4d_close_hits_;
+                        if (yaw_diff > 15.0 * M_PI / 180.0) ++last_4d_close_yaw_15_;
+                        if (yaw_diff > 30.0 * M_PI / 180.0) ++last_4d_close_yaw_30_;
+                    }
                     // std::cout << "in close,num:" << num_close << std::endl;
                     num_close++;
                     continue;
                 }
 
                 // Check com and feet safety
-                // collision feet pos free
-                Eigen::Vector3d pro_pos;
-                bool safe_flag = true;
-                // pro_pos << pur_state.support_pos(0), pur_state.support_pos(1), -0.4;
-                // if (collision_->sdf_map_->getInflateOccupancy(pro_pos) == 1)
-                // {
-                //     safe_flag = false;
-                //     break;
-                // }
-                // if (!safe_flag)
-                // {
-                //     // std::cout << "can't Traversable" << std::endl;
-                //     num_collision++;
-                //     continue;
-                // }
-
-                // check if com pos in collision
-                for (size_t i = 0; i < pur_state.com_path.size(); i++)
+                if (human_cane_footprint_enable_)
                 {
-                    pro_pos << pur_state.com_path[i];
-                    // if (collision_->sdf_map_->getInflateOccupancy(pro_pos) == 1)
-                    if (!collision_->isTraversable(pro_pos(0), pro_pos(1)))
+                    // WPG-P-H: check full oriented human-cane convex hull against uninflated
+                    // static occupancy and dynamic pedestrian boxes, including boundary turn sweep.
+                    const double base_time_offset = pedestrian_prediction_enable_
+                                                        ? (dyn_obs_age_sec_ + plan_latency_comp_sec_)
+                                                        : 0.0;
+                    const bool step_safe = checkStepFootprintSafety(
+                        cur_node->com_pos.head<2>(),
+                        cur_node->iter_state(2),
+                        um(2),
+                        pur_state.com_path,
+                        step_times,
+                        pur_state.com_pos.head<2>(),
+                        step_duration,
+                        base_time_offset + cur_node->elapsed_time,
+                        true /*check_static*/,
+                        pedestrian_prediction_enable_,
+                        !pedestrian_prediction_enable_ && current_pedestrian_occupancy_enable_);
+                    if (!step_safe)
                     {
-                        safe_flag = false;
-                        break;
+                        num_collision++;
+                        continue;
                     }
                 }
-                if (!safe_flag)
+                else
                 {
-                    // std::cout << "can't Traversable" << std::endl;
-                    num_collision++;
-                    continue;
-                }
-                // // out edf map by expert
-                // if (collision_->getCollisionDistance(pro_pos) >= 6.0)
-                // {
-                //     num_outedf++;
-                //     continue;
-                // }
+                    Eigen::Vector3d pro_pos;
+                    bool safe_flag = true;
+                    // check if com pos in collision
+                    for (size_t i = 0; i < pur_state.com_path.size(); i++)
+                    {
+                        pro_pos << pur_state.com_path[i];
+                        if (!collision_->isTraversable(pro_pos(0), pro_pos(1)))
+                        {
+                            safe_flag = false;
+                            break;
+                        }
+                    }
+                    if (!safe_flag)
+                    {
+                        num_collision++;
+                        continue;
+                    }
 
-                // 行人占用硬碰撞约束：
-                // - 预测模式关闭（原始 WPG）：按当前位置检查，不读取行人速度。
-                // - 预测模式开启（WPG-P）：按轨迹各采样点的实际预计到达时间，
-                //   结合观测年龄与匀速预测公式 p_i(t) = p_i(t0) + v_i(t0)*(t - t0)
-                //   执行时间同步碰撞检查（沿用相同人体圆 + 裕量几何模型）。
-                if (pedestrian_prediction_enable_) {
-                    bool ped_free = true;
-                    const double base_time_offset = dyn_obs_age_sec_ + plan_latency_comp_sec_;
-                    if (pur_state.com_path.empty()) {
-                        ped_free = predictedPedestrianFree(
-                            pur_state.com_pos.head(2), base_time_offset + next_elapsed_time);
-                    } else {
-                        const size_t n_samples = pur_state.com_path.size();
-                        for (size_t k = 0; k < n_samples; ++k) {
-                            const double tau_k = (k < step_times.size())
-                                                     ? step_times[k]
-                                                     : step_duration * (static_cast<double>(k + 1) / static_cast<double>(n_samples));
-                            const double pred_dt = base_time_offset + cur_node->elapsed_time + tau_k;
-                            if (!predictedPedestrianFree(pur_state.com_path[k].head(2), pred_dt)) {
-                                ped_free = false;
-                                break;
+                    // 行人占用硬碰撞约束：
+                    // - 预测模式关闭（原始 WPG）：按当前位置检查，不读取行人速度。
+                    // - 预测模式开启（WPG-P）：按轨迹各采样点的实际预计到达时间，
+                    //   结合观测年龄与匀速预测公式 p_i(t) = p_i(t0) + v_i(t0)*(t - t0)
+                    //   执行时间同步碰撞检查（沿用相同人体圆 + 裕量几何模型）。
+                    if (pedestrian_prediction_enable_) {
+                        bool ped_free = true;
+                        const double base_time_offset = dyn_obs_age_sec_ + plan_latency_comp_sec_;
+                        if (pur_state.com_path.empty()) {
+                            ped_free = predictedPedestrianFree(
+                                pur_state.com_pos.head(2), base_time_offset + next_elapsed_time);
+                        } else {
+                            const size_t n_samples = pur_state.com_path.size();
+                            for (size_t k = 0; k < n_samples; ++k) {
+                                const double tau_k = (k < step_times.size())
+                                                         ? step_times[k]
+                                                         : step_duration * (static_cast<double>(k + 1) / static_cast<double>(n_samples));
+                                const double pred_dt = base_time_offset + cur_node->elapsed_time + tau_k;
+                                if (!predictedPedestrianFree(pur_state.com_path[k].head(2), pred_dt)) {
+                                    ped_free = false;
+                                    break;
+                                }
                             }
                         }
-                    }
-                    if (!ped_free) {
-                        num_collision++;
-                        continue;
-                    }
-                } else if (current_pedestrian_occupancy_enable_) {
-                    bool ped_free = true;
-                    if (pur_state.com_path.empty()) {
-                        ped_free = currentPedestrianFree(pur_state.com_pos.head(2));
-                    } else {
-                        for (size_t k = 0; k < pur_state.com_path.size(); ++k) {
-                            if (!currentPedestrianFree(pur_state.com_path[k].head(2))) {
-                                ped_free = false;
-                                break;
+                        if (!ped_free) {
+                            num_collision++;
+                            continue;
+                        }
+                    } else if (current_pedestrian_occupancy_enable_) {
+                        bool ped_free = true;
+                        if (pur_state.com_path.empty()) {
+                            ped_free = currentPedestrianFree(pur_state.com_pos.head(2));
+                        } else {
+                            for (size_t k = 0; k < pur_state.com_path.size(); ++k) {
+                                if (!currentPedestrianFree(pur_state.com_path[k].head(2))) {
+                                    ped_free = false;
+                                    break;
+                                }
                             }
                         }
-                    }
-                    if (!ped_free) {
-                        num_collision++;
-                        continue;
+                        if (!ped_free) {
+                            num_collision++;
+                            continue;
+                        }
                     }
                 }
 
@@ -376,6 +401,14 @@ namespace cane_planner
                 }
                 else if (pro_node->kdnode_state == IN_OPEN_SET)
                 {
+                    if (pedestrian_prediction_enable_)
+                    {
+                        const double cand_yaw = lfpc_model_->getNextIterState()(2);
+                        const double yaw_diff = std::abs(std::remainder(cand_yaw - pro_node->iter_state(2), 2.0 * M_PI));
+                        ++last_4d_open_hits_;
+                        if (yaw_diff > 15.0 * M_PI / 180.0) ++last_4d_open_yaw_15_;
+                        if (yaw_diff > 30.0 * M_PI / 180.0) ++last_4d_open_yaw_30_;
+                    }
                     if (tmp_g_score < pro_node->g_score)
                     {
                         // std::cout << "update new_node" << std::endl;
@@ -692,6 +725,21 @@ namespace cane_planner
         nh.param("human_cane/body_radius", default_body_radius, 0.25);
         nh.param("kinastar/robot_radius", robot_radius_, default_body_radius);
         if (!std::isfinite(robot_radius_) || robot_radius_ < 0.0) robot_radius_ = 0.25;
+        nh.param("kinastar/human_cane_footprint_enable", human_cane_footprint_enable_, false);
+        human_cane_cfg_.enabled = true;
+        human_cane_cfg_.body_radius = robot_radius_;
+        nh.param("human_cane/cane_length", human_cane_cfg_.cane_length, 0.65);
+        nh.param("human_cane/front_radius", human_cane_cfg_.front_radius, 0.12);
+        // Apply planning safety margin exactly once (aligned with WPG-P's 0.03 m margin).
+        human_cane_cfg_.margin = std::max(0.0, current_pedestrian_margin_);
+        if (!HumanCaneFootprint::validConfig(human_cane_cfg_))
+        {
+            ROS_WARN("[Kin-Astar] Invalid human-cane footprint config; restoring defaults.");
+            human_cane_cfg_ = HumanCaneFootprint::Config{};
+            human_cane_cfg_.enabled = true;
+            human_cane_cfg_.margin = std::max(0.0, current_pedestrian_margin_);
+        }
+        footprint_cache_.clear();
         nh.param("manager/global_wp_arrival_radius", goal_tol_, 0.25);
         if (!std::isfinite(goal_tol_) || goal_tol_ <= 0.0) goal_tol_ = 0.25;
 
@@ -804,6 +852,258 @@ namespace cane_planner
         pedestrian_max_age_ = (std::isfinite(max_age_sec) && max_age_sec > 0.0) ? max_age_sec : 0.5;
     }
 
+    void KinodynamicAstar::setHumanCaneFootprintConfig(bool enable, const HumanCaneFootprint::Config& cfg)
+    {
+        human_cane_footprint_enable_ = enable;
+        human_cane_cfg_ = cfg;
+        human_cane_cfg_.enabled = true;
+        if (!HumanCaneFootprint::validConfig(human_cane_cfg_))
+        {
+            human_cane_cfg_ = HumanCaneFootprint::Config{};
+            human_cane_cfg_.enabled = true;
+        }
+        footprint_cache_.clear();
+    }
+
+    const CollisionDetection::ConvexFootprint2D& KinodynamicAstar::getCachedFootprint(double yaw) const
+    {
+        const double wrapped = std::remainder(yaw, 2.0 * M_PI);
+        const int64_t key = static_cast<int64_t>(std::llround(wrapped * 1e6));
+        auto it = footprint_cache_.find(key);
+        if (it != footprint_cache_.end())
+            return it->second;
+        HumanCaneFootprint::Config cfg = human_cane_cfg_;
+        cfg.enabled = true;
+        const auto poly = HumanCaneFootprint::relative(cfg, wrapped);
+        auto res = footprint_cache_.emplace(key, CollisionDetection::makeConvexFootprint2D(poly));
+        return res.first->second;
+    }
+
+    bool KinodynamicAstar::staticFootprintFree(const Eigen::Vector2d& com, double yaw) const
+    {
+        if (!collision_ || !com.allFinite() || !std::isfinite(yaw))
+            return false;
+        return collision_->isStaticFootprintFreeUninflated(com, getCachedFootprint(yaw));
+    }
+
+    bool KinodynamicAstar::isStaticFootprintFree(const Eigen::Vector2d& com, double yaw) const
+    {
+        if (collision_) collision_->refreshUninflatedStaticCache();
+        return staticFootprintFree(com, yaw);
+    }
+
+    bool KinodynamicAstar::currentPedestrianFootprintFree(const Eigen::Vector2d& com, double yaw) const
+    {
+        if (!com.allFinite() || !std::isfinite(yaw))
+            return false;
+        const auto& fp = getCachedFootprint(yaw);
+        if (!fp.valid())
+            return false;
+        const size_t count = std::min(dynObstaclesPos_.size(), dynObstaclesSize_.size());
+        for (size_t i = 0; i < count; ++i)
+        {
+            const Eigen::Vector2d center = dynObstaclesPos_[i].head(2);
+            const Eigen::Vector2d raw_size = dynObstaclesSize_[i].head(2).cwiseAbs();
+            if (!center.allFinite())
+                continue;
+            Eigen::Vector2d half = Eigen::Vector2d::Constant(0.25);
+            if (raw_size.allFinite() && raw_size.minCoeff() > 1e-3)
+                half = 0.5 * raw_size;
+            if (fp.intersectsAABB(com, center, half))
+                return false;
+        }
+        return true;
+    }
+
+    bool KinodynamicAstar::predictedPedestrianFootprintFree(
+        const Eigen::Vector2d& com, double yaw, double dt_from_obs) const
+    {
+        if (!com.allFinite() || !std::isfinite(yaw) || !std::isfinite(dt_from_obs) || dt_from_obs < 0.0)
+            return false;
+        const auto& fp = getCachedFootprint(yaw);
+        if (!fp.valid())
+            return false;
+        const size_t count = std::min(dynObstaclesPos_.size(),
+                                      std::min(dynObstaclesVel_.size(), dynObstaclesSize_.size()));
+        for (size_t i = 0; i < count; ++i)
+        {
+            const Eigen::Vector2d pos = dynObstaclesPos_[i].head(2);
+            const Eigen::Vector2d vel = dynObstaclesVel_[i].head(2);
+            const Eigen::Vector2d raw_size = dynObstaclesSize_[i].head(2).cwiseAbs();
+            if (!pos.allFinite() || !vel.allFinite())
+                return false;
+            const double speed = vel.norm();
+            if (speed > 1e-3 && pedestrian_prediction_horizon_ >= 0.0 &&
+                dt_from_obs > pedestrian_prediction_horizon_ + 1e-9)
+            {
+                continue;
+            }
+            const Eigen::Vector2d pred_center = (speed > 1e-3) ? (pos + vel * dt_from_obs) : pos;
+            Eigen::Vector2d half = Eigen::Vector2d::Constant(0.25);
+            if (raw_size.allFinite() && raw_size.minCoeff() > 1e-3)
+                half = 0.5 * raw_size;
+            if (fp.intersectsAABB(com, pred_center, half))
+                return false;
+        }
+        return true;
+    }
+
+    bool KinodynamicAstar::checkStepFootprintSafety(
+        const Eigen::Vector2d& start_com,
+        double yaw_prev,
+        double delta_yaw,
+        const std::vector<Eigen::Vector3d>& com_path,
+        const std::vector<double>& step_times,
+        const Eigen::Vector2d& end_com,
+        double step_duration,
+        double step_start_dt,
+        bool check_static,
+        bool use_prediction,
+        bool use_current_ped) const
+    {
+        if (!start_com.allFinite() || !end_com.allFinite() ||
+            !std::isfinite(yaw_prev) || !std::isfinite(delta_yaw))
+            return false;
+
+        const double yaw_new = yaw_prev + delta_yaw;
+        const auto& fp_new = getCachedFootprint(yaw_new);
+        if (!fp_new.valid())
+            return false;
+
+        auto ped_disk_free = [&](const Eigen::Vector2d& center, double radius, double dt) -> bool {
+            if (!use_prediction && !use_current_ped)
+                return true;
+            const double r_sq = radius * radius;
+            const size_t count = use_prediction
+                                     ? std::min(dynObstaclesPos_.size(),
+                                                std::min(dynObstaclesVel_.size(), dynObstaclesSize_.size()))
+                                     : std::min(dynObstaclesPos_.size(), dynObstaclesSize_.size());
+            for (size_t i = 0; i < count; ++i)
+            {
+                const Eigen::Vector2d pos = dynObstaclesPos_[i].head(2);
+                if (!pos.allFinite())
+                    return false;
+                Eigen::Vector2d pred_center = pos;
+                if (use_prediction)
+                {
+                    const Eigen::Vector2d vel = dynObstaclesVel_[i].head(2);
+                    if (!vel.allFinite())
+                        return false;
+                    const double speed = vel.norm();
+                    if (speed > 1e-3 && pedestrian_prediction_horizon_ >= 0.0 &&
+                        dt > pedestrian_prediction_horizon_ + 1e-9)
+                        continue;
+                    if (speed > 1e-3)
+                        pred_center = pos + vel * dt;
+                }
+                const Eigen::Vector2d raw_size = dynObstaclesSize_[i].head(2).cwiseAbs();
+                Eigen::Vector2d half = Eigen::Vector2d::Constant(0.25);
+                if (raw_size.allFinite() && raw_size.minCoeff() > 1e-3)
+                    half = 0.5 * raw_size;
+                const Eigen::Vector2d outside = ((center - pred_center).cwiseAbs() - half).cwiseMax(0.0);
+                if (outside.squaredNorm() <= r_sq + 1e-9)
+                    return false;
+            }
+            return true;
+        };
+
+        auto pose_free_fp = [&](const Eigen::Vector2d& pos, const CollisionDetection::ConvexFootprint2D& fp,
+                                double dt, bool do_static, bool do_dyn) -> bool {
+            if (do_static && (!collision_ || !collision_->isStaticFootprintFreeUninflated(pos, fp)))
+                return false;
+            if (!do_dyn)
+                return true;
+            if (use_prediction)
+            {
+                if (!pos.allFinite() || !std::isfinite(dt) || dt < 0.0)
+                    return false;
+                const size_t count = std::min(dynObstaclesPos_.size(),
+                                              std::min(dynObstaclesVel_.size(), dynObstaclesSize_.size()));
+                for (size_t i = 0; i < count; ++i)
+                {
+                    const Eigen::Vector2d p = dynObstaclesPos_[i].head(2);
+                    const Eigen::Vector2d v = dynObstaclesVel_[i].head(2);
+                    if (!p.allFinite() || !v.allFinite())
+                        return false;
+                    const double speed = v.norm();
+                    if (speed > 1e-3 && pedestrian_prediction_horizon_ >= 0.0 &&
+                        dt > pedestrian_prediction_horizon_ + 1e-9)
+                        continue;
+                    const Eigen::Vector2d pred_center = (speed > 1e-3) ? (p + v * dt) : p;
+                    const Eigen::Vector2d raw_size = dynObstaclesSize_[i].head(2).cwiseAbs();
+                    Eigen::Vector2d half = Eigen::Vector2d::Constant(0.25);
+                    if (raw_size.allFinite() && raw_size.minCoeff() > 1e-3)
+                        half = 0.5 * raw_size;
+                    if (fp.intersectsAABB(pos, pred_center, half))
+                        return false;
+                }
+                return true;
+            }
+            if (use_current_ped)
+            {
+                const size_t count = std::min(dynObstaclesPos_.size(), dynObstaclesSize_.size());
+                for (size_t i = 0; i < count; ++i)
+                {
+                    const Eigen::Vector2d p = dynObstaclesPos_[i].head(2);
+                    if (!p.allFinite())
+                        continue;
+                    const Eigen::Vector2d raw_size = dynObstaclesSize_[i].head(2).cwiseAbs();
+                    Eigen::Vector2d half = Eigen::Vector2d::Constant(0.25);
+                    if (raw_size.allFinite() && raw_size.minCoeff() > 1e-3)
+                        half = 0.5 * raw_size;
+                    if (fp.intersectsAABB(pos, p, half))
+                        return false;
+                }
+            }
+            return true;
+        };
+
+        // Boundary rotation sweep at step start (5 deg resolution, matching lfpc_execution.cpp).
+        // Exact bounding-disk pruning skips intermediate angle checks when no obstacle lies within max_radius.
+        constexpr double kSweepStepRad = 5.0 * 3.14159265358979323846 / 180.0;
+        if (std::abs(delta_yaw) > 1e-6)
+        {
+            const bool need_static_sweep =
+                check_static && (!collision_ || !collision_->isStaticDiskFreeUninflated(start_com, fp_new.max_radius));
+            const bool need_dyn_sweep =
+                (use_prediction || use_current_ped) && !ped_disk_free(start_com, fp_new.max_radius, step_start_dt);
+            if (need_static_sweep || need_dyn_sweep)
+            {
+                const int n_rot = std::max(1, static_cast<int>(std::ceil(std::abs(delta_yaw) / kSweepStepRad)));
+                for (int r = 1; r <= n_rot; ++r)
+                {
+                    const double yaw_r = yaw_prev + delta_yaw * (static_cast<double>(r) / static_cast<double>(n_rot));
+                    const auto& fp_r = (r == n_rot) ? fp_new : getCachedFootprint(yaw_r);
+                    if (!pose_free_fp(start_com, fp_r, step_start_dt, need_static_sweep, need_dyn_sweep))
+                        return false;
+                }
+            }
+        }
+        else
+        {
+            if (!pose_free_fp(start_com, fp_new, step_start_dt, check_static, use_prediction || use_current_ped))
+                return false;
+        }
+
+        // Normal walking motion samples along the support phase with fixed heading yaw_new.
+        if (com_path.empty())
+        {
+            return pose_free_fp(end_com, fp_new, step_start_dt + step_duration,
+                                check_static, use_prediction || use_current_ped);
+        }
+        const size_t n_samples = com_path.size();
+        for (size_t k = 0; k < n_samples; ++k)
+        {
+            const double tau_k = (k < step_times.size())
+                                     ? step_times[k]
+                                     : step_duration * (static_cast<double>(k + 1) / static_cast<double>(n_samples));
+            if (!pose_free_fp(com_path[k].head<2>(), fp_new, step_start_dt + tau_k,
+                              check_static, use_prediction || use_current_ped))
+                return false;
+        }
+        return true;
+    }
+
     int KinodynamicAstar::timeToIndex(double elapsed_time) const
     {
         const double step_dt = (lfpc_model_ && lfpc_model_->stepDuration() > 1e-6)
@@ -887,6 +1187,22 @@ namespace cane_planner
         const double step_dur = (first_step->time_update_once > 1e-6)
                                     ? first_step->time_update_once
                                     : (lfpc_model_ ? lfpc_model_->stepDuration() : 0.35);
+        if (human_cane_footprint_enable_)
+        {
+            const KdNodePtr root_step = path_nodes_[0];
+            return checkStepFootprintSafety(
+                root_step->com_pos.head<2>(),
+                root_step->iter_state(2),
+                first_step->input(2),
+                first_step->com_path,
+                {},
+                first_step->com_pos.head<2>(),
+                step_dur,
+                exec_obs_age_sec,
+                false /*check_static*/,
+                true /*use_prediction*/,
+                false /*use_current_ped*/);
+        }
         if (first_step->com_path.empty())
         {
             return predictedPedestrianFree(first_step->com_pos.head(2), exec_obs_age_sec + step_dur);

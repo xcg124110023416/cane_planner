@@ -17,6 +17,7 @@
 #include <plan_env/collision_detection.h>
 #include <path_searching/lfpc.h>
 #include <path_searching/dynamic_risk_field.h>
+#include <path_searching/human_cane_footprint.h>
 // #include <plan_env/edt_environment.h>
 
 using namespace std;
@@ -176,6 +177,9 @@ namespace cane_planner
     bool pedestrian_prediction_enable_ = false;
     double pedestrian_prediction_horizon_ = 2.8;
     double pedestrian_max_age_ = 0.5;
+    bool human_cane_footprint_enable_ = false;
+    HumanCaneFootprint::Config human_cane_cfg_;
+    mutable std::unordered_map<int64_t, CollisionDetection::ConvexFootprint2D> footprint_cache_;
     double tsSample_;
     Eigen::Vector2d origin_, map_size_2d_;
     ros::Publisher kin_SamplePath_pub_;
@@ -191,6 +195,12 @@ namespace cane_planner
     int last_search_status_ = 0;
     int last_use_node_num_ = 0;
     int last_iter_num_ = 0;
+    int last_4d_close_hits_ = 0;
+    int last_4d_close_yaw_15_ = 0;
+    int last_4d_close_yaw_30_ = 0;
+    int last_4d_open_hits_ = 0;
+    int last_4d_open_yaw_15_ = 0;
+    int last_4d_open_yaw_30_ = 0;
 
     CollisionDetection::Ptr collision_;
     LFPC::Ptr lfpc_model_;
@@ -226,6 +236,20 @@ namespace cane_planner
                       Eigen::Vector3d input, int n);
 
     bool currentPedestrianFree(const Eigen::Vector2d& point) const;
+    const CollisionDetection::ConvexFootprint2D& getCachedFootprint(double yaw) const;
+    bool staticFootprintFree(const Eigen::Vector2d& com, double yaw) const;
+    bool currentPedestrianFootprintFree(const Eigen::Vector2d& com, double yaw) const;
+    bool checkStepFootprintSafety(const Eigen::Vector2d& start_com,
+                                  double yaw_prev,
+                                  double delta_yaw,
+                                  const std::vector<Eigen::Vector3d>& com_path,
+                                  const std::vector<double>& step_times,
+                                  const Eigen::Vector2d& end_com,
+                                  double step_duration,
+                                  double step_start_dt,
+                                  bool check_static,
+                                  bool use_prediction,
+                                  bool use_current_ped) const;
     int timeToIndex(double elapsed_time) const;
     bool reachesGoal(const KdNodePtr cur_node, const Eigen::Vector3d& end_pos) const;
 
@@ -279,16 +303,27 @@ namespace cane_planner
                                   bool obs_required = false,
                                   double plan_latency_comp_sec = 0.0);
     void setPedestrianPredictionConfig(bool enable, double horizon_sec, double max_age_sec = 0.5);
+    void setHumanCaneFootprintConfig(bool enable, const HumanCaneFootprint::Config& cfg);
     bool pedestrianPredictionEnabled() const { return pedestrian_prediction_enable_; }
+    bool humanCaneFootprintEnabled() const { return human_cane_footprint_enable_; }
+    const HumanCaneFootprint::Config& humanCaneFootprintConfig() const { return human_cane_cfg_; }
     double pedestrianPredictionHorizon() const { return pedestrian_prediction_horizon_; }
     double pedestrianMaxAge() const { return pedestrian_max_age_; }
     bool isDynamicObservationValid() const;
     bool predictedPedestrianFree(const Eigen::Vector2d& point, double dt_from_obs) const;
+    bool predictedPedestrianFootprintFree(const Eigen::Vector2d& com, double yaw, double dt_from_obs) const;
+    bool isStaticFootprintFree(const Eigen::Vector2d& com, double yaw) const;
     bool validateFirstStepAtExecution(double exec_obs_age_sec) const;
     SearchStatus getLastSearchStatus() const { return static_cast<SearchStatus>(last_search_status_); }
     const char* getLastSearchStatusName() const;
     int getLastUsedNodeNum() const { return last_use_node_num_; }
     int getLastIterNum() const { return last_iter_num_; }
+    int getLast4DCloseHits() const { return last_4d_close_hits_; }
+    int getLast4DCloseYaw15() const { return last_4d_close_yaw_15_; }
+    int getLast4DCloseYaw30() const { return last_4d_close_yaw_30_; }
+    int getLast4DOpenHits() const { return last_4d_open_hits_; }
+    int getLast4DOpenYaw15() const { return last_4d_open_yaw_15_; }
+    int getLast4DOpenYaw30() const { return last_4d_open_yaw_30_; }
     std::vector<double> getNodeElapsedTimes() const;
 
     void publishKinodynamicAstarPath(const vector<Eigen::Vector3d>& path);

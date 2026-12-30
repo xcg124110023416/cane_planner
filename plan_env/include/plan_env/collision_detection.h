@@ -85,6 +85,17 @@ namespace cane_planner
     std::vector<uint8_t> global_esdf_inflated_;
     std::vector<float> global_esdf_distance_;
 
+    // Cached 2D uninflated raw static occupancy column mask for local SDFMap queries.
+    mutable uint64_t raw_2d_cache_gen_ = 0;
+    mutable uint64_t raw_2d_cache_rev_ = 0;
+    mutable int raw_2d_nx_ = 0;
+    mutable int raw_2d_ny_ = 0;
+    mutable double raw_2d_res_ = 0.1;
+    mutable double raw_2d_inv_res_ = 10.0;
+    mutable Eigen::Vector2d raw_2d_origin_ = Eigen::Vector2d::Zero();
+    mutable std::vector<uint8_t> raw_2d_occ_;
+    void ensureLocalRaw2DCache() const;
+
     int staticToAddress(const Eigen::Vector2i &id) const;
     bool isInStaticMap(const Eigen::Vector2i &id) const;
     Eigen::Vector2i staticPosToIndex(const Eigen::Vector2d &pos) const;
@@ -149,6 +160,35 @@ namespace cane_planner
     bool isStaticTraversable(double x, double y) const;
     double getStaticCollisionDistance(Eigen::Vector2d pos);
     int countStaticTraversableAround(const Eigen::Vector2d &pos, double radius) const;
+
+    struct ConvexFootprint2D
+    {
+      struct Axis
+      {
+        Eigen::Vector2d normal;
+        double min_proj;
+        double max_proj;
+      };
+      Eigen::Vector2d min_rel = Eigen::Vector2d::Zero();
+      Eigen::Vector2d max_rel = Eigen::Vector2d::Zero();
+      double max_radius = 0.0;
+      std::vector<Axis> axes;
+
+      bool valid() const
+      {
+        return !axes.empty() && std::isfinite(max_radius) && max_radius >= 0.0 &&
+               min_rel.allFinite() && max_rel.allFinite();
+      }
+      bool intersectsAABB(const Eigen::Vector2d &com,
+                          const Eigen::Vector2d &box_center,
+                          const Eigen::Vector2d &box_half) const;
+    };
+
+    static ConvexFootprint2D makeConvexFootprint2D(const std::vector<Eigen::Vector2d> &rel_poly);
+    void refreshUninflatedStaticCache() const;
+    bool isStaticDiskFreeUninflated(const Eigen::Vector2d &center, double radius) const;
+    bool isStaticFootprintFreeUninflated(const Eigen::Vector2d &com,
+                                         const ConvexFootprint2D &footprint) const;
 
 
     void getSurroundDistance(Eigen::Vector2d pts[2][2][2], double dists[2][2][2]);
